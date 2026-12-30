@@ -11,10 +11,15 @@ import (
 	"time"
 
 	"github.com/etkan/server/internal/modules/auth"
+	"github.com/etkan/server/internal/modules/organization"
+	orgmemory "github.com/etkan/server/internal/modules/organization/adapters/memory"
 	"github.com/etkan/server/internal/modules/payment"
 	"github.com/etkan/server/internal/modules/scheduling"
 	schedulingcontracts "github.com/etkan/server/internal/modules/scheduling/contracts"
+	"github.com/etkan/server/internal/platform/http/routing"
+	"github.com/etkan/server/internal/platform/idgen"
 	sharedconfig "github.com/etkan/server/internal/shared/config"
+	"github.com/etkan/server/internal/shared/i18n"
 	sharedmiddleware "github.com/etkan/server/internal/shared/middleware"
 	"github.com/gin-gonic/gin"
 )
@@ -40,22 +45,19 @@ func run() error {
 		"addr", ":"+cfg.App.Port,
 	)
 
+	translator, err := i18n.NewEmbeddedTranslator()
+	if err != nil {
+		return err
+	}
+
 	authModule := auth.NewModule()
+	orgModule := organization.NewModule(orgmemory.NewRepository())
 	schedulingModule := scheduling.NewModule(nil)
 	_ = payment.NewModule(nil)
 
-	router := gin.New()
-	router.Use(gin.Recovery())
-	router.Use(func(c *gin.Context) {
-		start := time.Now()
-		c.Next()
-		logger.Info("request",
-			"method", c.Request.Method,
-			"path", c.Request.URL.Path,
-			"status", c.Writer.Status(),
-			"latency_ms", time.Since(start).Milliseconds(),
-		)
-	})
+	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), []string{"*"}, translator)
+	routing.MountAPIv1(router, nil)
+	routing.MountAcademyRoutes(router, orgModule.Facade(), "etkan.com")
 
 	api := router.Group("/api/v1")
 	api.GET("/health", func(c *gin.Context) {
