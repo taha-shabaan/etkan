@@ -1,4 +1,4 @@
-//  Package auth defines the AuthContext contract carried through the request lifecycle.
+// Package auth defines the AuthContext contract carried through the request lifecycle.
 package auth
 
 import (

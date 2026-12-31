@@ -16,7 +16,7 @@ func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
 		MaxAge:           300,
 	}
 
-// 	// Browsers reject Allow-Origin: * with credentials; reflect the request origin instead.
+	// 	// Browsers reject Allow-Origin: * with credentials; reflect the request origin instead.
 	if len(allowedOrigins) == 1 && allowedOrigins[0] == "*" {
 		opts.AllowOriginFunc = func(_ *http.Request, origin string) bool {
 			return origin != ""

@@ -68,14 +68,14 @@ func TestNewAcademyInputAndBoundaryEdgeCases(t *testing.T) {
 	t0 := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name           string
-		academyName    string
-		slug           string
-		locale         string
-		wantErr        error
-		wantSlug       domain.Slug
-		wantLocale     domain.Locale
-		wantDirection  string
+		name          string
+		academyName   string
+		slug          string
+		locale        string
+		wantErr       error
+		wantSlug      domain.Slug
+		wantLocale    domain.Locale
+		wantDirection string
 	}{
 		{
 			name:        "whitespace-only name rejected",

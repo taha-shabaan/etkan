@@ -4,9 +4,12 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const modulePrefix = "github.com/etkan/server/"
@@ -110,6 +113,42 @@ func checkImportRules(t *testing.T, filePath, relDir, impPath string) {
 				t.Errorf("DDD violation [bounded context wall]: %s (%s) must only import %s via contracts/, got %s",
 					filePath, ownCtx, targetCtx, impPath)
 			}
+		}
+	}
+}
+
+// TestSQLCPerModuleIsolation ensures every sqlc entry in server/sqlc.yaml emits into a
+// module-private adapters/postgres/sqlcgen package with omit_unused_structs enabled (ADR-0008, ADR-0009).
+func TestSQLCPerModuleIsolation(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "sqlc.yaml"))
+	if err != nil {
+		t.Fatalf("read sqlc.yaml: %v", err)
+	}
+
+	var cfg struct {
+		SQL []struct {
+			Queries string `yaml:"queries"`
+			Gen     struct {
+				Go struct {
+					Out               string `yaml:"out"`
+					OmitUnusedStructs bool   `yaml:"omit_unused_structs"`
+				} `yaml:"go"`
+			} `yaml:"gen"`
+		} `yaml:"sql"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse sqlc.yaml: %v", err)
+	}
+	if len(cfg.SQL) == 0 {
+		t.Fatalf("sqlc.yaml must define at least one sql entry")
+	}
+
+	for i, entry := range cfg.SQL {
+		if !entry.Gen.Go.OmitUnusedStructs {
+			t.Errorf("sqlc.yaml sql[%d] (%s): omit_unused_structs must be true so foreign tables are not generated", i, entry.Queries)
+		}
+		if !strings.HasPrefix(entry.Gen.Go.Out, "internal/modules/") || !strings.HasSuffix(entry.Gen.Go.Out, "/adapters/postgres/sqlcgen") {
+			t.Errorf("sqlc.yaml sql[%d]: out=%q must target internal/modules/<ctx>/adapters/postgres/sqlcgen", i, entry.Gen.Go.Out)
 		}
 	}
 }

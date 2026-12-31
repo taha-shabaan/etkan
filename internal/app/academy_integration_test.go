@@ -544,8 +544,10 @@ type failingOutboxStore struct{}
 func (failingOutboxStore) Append(context.Context, string, ...event.Event) error {
 	return errors.New("simulated outbox failure")
 }
-func (failingOutboxStore) FetchPending(context.Context, int) ([]outbox.Record, error) { return nil, nil }
-func (failingOutboxStore) MarkPublished(context.Context, uuid.UUID, time.Time) error  { return nil }
+func (failingOutboxStore) FetchPending(context.Context, int) ([]outbox.Record, error) {
+	return nil, nil
+}
+func (failingOutboxStore) MarkPublished(context.Context, uuid.UUID, time.Time) error { return nil }
 
 func TestAcademyOutboxFailureRollsBackPostgresTx(t *testing.T) {
 	testDB := testkit.OpenTestDB(t)
