@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	academycontracts "github.com/etkan/server/internal/modules/academy/contracts"
 	academydomain "github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/platform/database"
+	"github.com/etkan/server/internal/platform/events/outbox"
 	"github.com/etkan/server/internal/platform/testkit"
 	"github.com/etkan/server/internal/shared/contracts/email"
 	"github.com/etkan/server/internal/shared/contracts/storage"
@@ -427,6 +429,164 @@ func TestAcademyPostgresIntegration(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestAcademyHTTPAndLocaleEdgeCases(t *testing.T) {
+	_, srv, _ := newTestApp(t, nil)
+	client := srv.Client()
+
+	// Seed an Arabic-default Academy through the public HTTP seam.
+	seedResp, err := client.Post(srv.URL+"/api/v1/academies", "application/json", strings.NewReader(`{"name":"Al-Noor","slug":"alnoor"}`))
+	if err != nil {
+		t.Fatalf("seed academy: %v", err)
+	}
+	seedResp.Body.Close()
+	if seedResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d", seedResp.StatusCode)
+	}
+
+	// Malformed JSON and missing required fields -> 400 Bad Request
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"malformed json", `{not-json`},
+		{"missing slug", `{"name":"Only Name"}`},
+		{"missing name", `{"slug":"only-slug"}`},
+		{"invalid locale", `{"name":"Al-Huda","slug":"alhuda","default_locale":"de"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := client.Post(srv.URL+"/api/v1/academies", "application/json", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatalf("POST %s: %v", tc.name, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("%s: expected 400, got %d", tc.name, resp.StatusCode)
+			}
+		})
+	}
+
+	// Host normalization & subdomain spoofing edge cases
+	hostCases := []struct {
+		name       string
+		host       string
+		slugHeader string
+		wantStatus int
+	}{
+		{"multi-level subdomain rejected", "a.alnoor.etkan.com", "", http.StatusNotFound},
+		{"trailing dot FQDN accepted", "alnoor.etkan.com.", "", http.StatusOK},
+		{"uppercase host with port accepted", "ALNOOR.ETKAN.COM:8443", "", http.StatusOK},
+		{"matching X-Academy-Slug case-insensitive accepted", "alnoor.etkan.com", "  ALNOOR ", http.StatusOK},
+		{"empty leading label rejected", ".etkan.com", "", http.StatusNotFound},
+	}
+	for _, tc := range hostCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
+			req.Host = tc.host
+			if tc.slugHeader != "" {
+				req.Header.Set("X-Academy-Slug", tc.slugHeader)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("GET %s: %v", tc.name, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("%s: expected %d, got %d", tc.name, tc.wantStatus, resp.StatusCode)
+			}
+		})
+	}
+
+	// Locale negotiation edge cases: weighted Accept-Language & X-Locale precedence
+	localeCases := []struct {
+		name           string
+		xLocale        string
+		acceptLanguage string
+		wantLocale     string
+		wantDir        string
+	}{
+		{"weighted Accept-Language selects en over lower-q ar", "", "fr-FR;q=0.9, en-US;q=0.8, ar-EG;q=0.5", "en", "ltr"},
+		{"X-Locale overrides Accept-Language", "ar", "en-US;q=1.0", "ar", "rtl"},
+		{"unsupported X-Locale falls back to Accept-Language", "de", "en-GB;q=0.9", "en", "ltr"},
+	}
+	for _, tc := range localeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
+			req.Host = "alnoor.etkan.com"
+			if tc.xLocale != "" {
+				req.Header.Set("X-Locale", tc.xLocale)
+			}
+			if tc.acceptLanguage != "" {
+				req.Header.Set("Accept-Language", tc.acceptLanguage)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("GET %s: %v", tc.name, err)
+			}
+			defer resp.Body.Close()
+			var body struct {
+				RequestLocale string `json:"request_locale"`
+				Direction     string `json:"direction"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if body.RequestLocale != tc.wantLocale || body.Direction != tc.wantDir {
+				t.Fatalf("%s: got %s/%s, want %s/%s", tc.name, body.RequestLocale, body.Direction, tc.wantLocale, tc.wantDir)
+			}
+		})
+	}
+}
+
+type failingOutboxStore struct{}
+
+func (failingOutboxStore) Append(context.Context, string, ...event.Event) error {
+	return errors.New("simulated outbox failure")
+}
+func (failingOutboxStore) FetchPending(context.Context, int) ([]outbox.Record, error) { return nil, nil }
+func (failingOutboxStore) MarkPublished(context.Context, uuid.UUID, time.Time) error  { return nil }
+
+func TestAcademyOutboxFailureRollsBackPostgresTx(t *testing.T) {
+	testDB := testkit.OpenTestDB(t)
+	pool := &database.Pool{Pool: testDB.Pool}
+	gin.SetMode(gin.TestMode)
+
+	application, err := etkanapp.New(
+		etkanapp.Options{BaseDomain: "etkan.com", CORSOrigins: []string{"*"}},
+		etkanapp.ExternalPorts{
+			DB:     pool,
+			Clock:  testkit.NewFakeClock(time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)),
+			Outbox: failingOutboxStore{},
+		},
+	)
+	if err != nil {
+		t.Fatalf("bootstrap app: %v", err)
+	}
+	srv := httptest.NewServer(application.Router)
+	t.Cleanup(srv.Close)
+
+	// Registration must fail when outbox append fails.
+	resp, err := srv.Client().Post(srv.URL+"/api/v1/academies", "application/json", strings.NewReader(`{"name":"Atomic Academy","slug":"atomic-rollback"}`))
+	if err != nil {
+		t.Fatalf("POST /academies: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on outbox failure, got %d", resp.StatusCode)
+	}
+
+	// Verify via public HTTP seam that the Academy row was rolled back (no orphan tenant).
+	checkReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
+	checkReq.Host = "atomic-rollback.etkan.com"
+	checkResp, err := srv.Client().Do(checkReq)
+	if err != nil {
+		t.Fatalf("GET /academy/current: %v", err)
+	}
+	checkResp.Body.Close()
+	if checkResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after rolled-back tx, got %d (orphan Academy leaked!)", checkResp.StatusCode)
+	}
 }
 
 func TestRedisHarnessIntegration(t *testing.T) {

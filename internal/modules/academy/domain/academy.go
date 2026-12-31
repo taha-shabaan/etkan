@@ -32,6 +32,7 @@ var (
 	ErrInvalidName          = errors.New("academy name is required")
 	ErrInvalidLocale        = errors.New("unsupported academy locale")
 	ErrReadOnlySoftLock     = errors.New("academy is in read-only soft-lock")
+	ErrAcademySuspended     = errors.New("academy is suspended")
 	ErrGracePeriodNotActive = errors.New("academy is not in grace period")
 	ErrGracePeriodNotEnded  = errors.New("grace period has not elapsed yet")
 
@@ -181,12 +182,16 @@ func (a *Academy) Reactivate(now time.Time) {
 	a.record(NewAcademyReactivated(a.ID, ts))
 }
 
-// EnsureWritable guards mutating operations against Read-Only Soft-Lock.
+// EnsureWritable guards mutating operations against Read-Only Soft-Lock and Suspension.
 func (a *Academy) EnsureWritable() error {
-	if a.Status == StatusReadOnlyLock {
+	switch a.Status {
+	case StatusReadOnlyLock:
 		return ErrReadOnlySoftLock
+	case StatusSuspended:
+		return ErrAcademySuspended
+	default:
+		return nil
 	}
-	return nil
 }
 
 // PullEvents returns and clears uncommitted domain events raised by this Aggregate.
