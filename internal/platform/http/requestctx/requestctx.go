@@ -5,6 +5,7 @@ import (
 
 	"github.com/etkan/server/internal/shared/contracts/auth"
 	"github.com/etkan/server/internal/shared/kernel/locale"
+	"github.com/etkan/server/internal/shared/kernel/tenant"
 )
 
 type requestIDKey struct{}
@@ -22,9 +23,9 @@ func GetRequestID(ctx context.Context) string {
 	return ""
 }
 
-// GetTenantID extracts the tenant ID from context (delegates to auth context or tenant kernel).
+// GetTenantID extracts the tenant ID from context (single source of truth in shared/kernel/tenant).
 func GetTenantID(ctx context.Context) string {
-	return getTenantID(ctx)
+	return tenant.GetTenantID(ctx)
 }
 
 // GetUserID extracts the authenticated user ID from context.

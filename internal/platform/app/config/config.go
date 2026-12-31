@@ -45,15 +45,16 @@ type Config struct {
 
 // AppConfig contains general application settings.
 type AppConfig struct {
-	Name        string      `envconfig:"APP_NAME" default:"namy"`
+	Name        string      `envconfig:"APP_NAME" default:"etkan"`
 	Environment Environment `envconfig:"APP_ENV" default:"development"`
 	LogLevel    string      `envconfig:"LOG_LEVEL" default:"info"`
+	BaseDomain  string      `envconfig:"APP_BASE_DOMAIN" default:"etkan.com"`
 }
 
 // DatabaseConfig contains PostgreSQL connection settings.
 type DatabaseConfig struct {
 	URL               string        `envconfig:"DATABASE_URL" required:"true"`
-	ApplicationName   string        `envconfig:"DB_APPLICATION_NAME" default:"namy-api"`
+	ApplicationName   string        `envconfig:"DB_APPLICATION_NAME" default:"etkan-api"`
 	MaxConns          int32         `envconfig:"DB_MAX_CONNS" default:"25"`
 	MinConns          int32         `envconfig:"DB_MIN_CONNS" default:"5"`
 	MaxConnLifetime   time.Duration `envconfig:"DB_MAX_CONN_LIFETIME" default:"30m"`
@@ -76,7 +77,7 @@ type JWTConfig struct {
 
 // AuthConfig holds authentication cookie and related HTTP settings.
 type AuthConfig struct {
-	RefreshCookieName string `envconfig:"AUTH_REFRESH_COOKIE_NAME" default:"namy_refresh_token"`
+	RefreshCookieName string `envconfig:"AUTH_REFRESH_COOKIE_NAME" default:"etkan_refresh_token"`
 	// CookieSecure: empty = secure in production only; "true" / "false" to override.
 	CookieSecure   string `envconfig:"AUTH_COOKIE_SECURE"`
 	CookieSameSite string `envconfig:"AUTH_COOKIE_SAMESITE" default:"Lax"`
@@ -97,7 +98,7 @@ type ServerConfig struct {
 // EmailConfig selects the outbound email provider and shared defaults.
 type EmailConfig struct {
 	Provider    string `envconfig:"EMAIL_PROVIDER" default:"noop"`
-	FromDefault string `envconfig:"EMAIL_FROM_DEFAULT" default:"Namy <noreply@namy.store>"`
+	FromDefault string `envconfig:"EMAIL_FROM_DEFAULT" default:"Etkan <noreply@etkan.com>"`
 	FrontendURL string `envconfig:"FRONTEND_URL" default:"http://localhost:3000"`
 	Resend      ResendConfig
 	SES         SESConfig

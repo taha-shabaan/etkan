@@ -3,25 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
-	"github.com/etkan/server/internal/modules/auth"
-	"github.com/etkan/server/internal/modules/organization"
-	orgmemory "github.com/etkan/server/internal/modules/organization/adapters/memory"
-	"github.com/etkan/server/internal/modules/payment"
-	"github.com/etkan/server/internal/modules/scheduling"
-	schedulingcontracts "github.com/etkan/server/internal/modules/scheduling/contracts"
-	"github.com/etkan/server/internal/platform/http/routing"
-	"github.com/etkan/server/internal/platform/idgen"
-	sharedconfig "github.com/etkan/server/internal/shared/config"
-	"github.com/etkan/server/internal/shared/i18n"
-	sharedmiddleware "github.com/etkan/server/internal/shared/middleware"
-	"github.com/gin-gonic/gin"
+	etkanapp "github.com/etkan/server/internal/app"
+	"github.com/etkan/server/internal/platform/app/config"
+	"github.com/etkan/server/internal/platform/database"
 )
 
 func main() {
@@ -33,83 +26,67 @@ func main() {
 
 func run() error {
 	ctx := context.Background()
+	logger := initLogger(os.Getenv("LOG_LEVEL"))
 
-	cfg, err := sharedconfig.Load()
-	if err != nil {
-		return err
+	var dbPool *database.Pool
+	if dbURL := os.Getenv("DATABASE_URL"); dbURL != "" {
+		pool, err := database.NewPool(ctx, &config.DatabaseConfig{
+			URL:               dbURL,
+			ApplicationName:   "etkan-api",
+			MaxConns:          25,
+			MinConns:          5,
+			MaxConnLifetime:   30 * time.Minute,
+			MaxConnIdleTime:   5 * time.Minute,
+			HealthCheckPeriod: 5 * time.Minute,
+		}, false)
+		if err != nil {
+			return fmt.Errorf("connect database: %w", err)
+		}
+		defer pool.Close()
+		dbPool = pool
 	}
 
-	logger := initLogger(cfg)
-	logger.Info("starting etkan api",
-		"env", cfg.App.Env,
-		"addr", ":"+cfg.App.Port,
+	baseDomain := os.Getenv("APP_BASE_DOMAIN")
+	if baseDomain == "" {
+		baseDomain = "etkan.com"
+	}
+
+	application, err := etkanapp.New(
+		etkanapp.Options{BaseDomain: baseDomain},
+		etkanapp.ExternalPorts{Logger: logger, DB: dbPool},
 	)
-
-	translator, err := i18n.NewEmbeddedTranslator()
 	if err != nil {
 		return err
 	}
 
-	authModule := auth.NewModule()
-	orgModule := organization.NewModule(orgmemory.NewRepository())
-	schedulingModule := scheduling.NewModule(nil)
-	_ = payment.NewModule(nil)
-
-	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), []string{"*"}, translator)
-	routing.MountAPIv1(router, nil)
-	routing.MountAcademyRoutes(router, orgModule.Facade(), "etkan.com")
-
-	api := router.Group("/api/v1")
-	api.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
-	api.POST("/auth/login", func(c *gin.Context) {
-		tokenPair, err := authModule.Login(c.Request.Context(), "demo@example.com", "password")
-		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"token": tokenPair})
-	})
-	api.POST("/bookings", sharedmiddleware.Auth(authModule.Facade()), func(c *gin.Context) {
-		view, err := schedulingModule.Facade().CreateBooking(c.Request.Context(), schedulingcontracts.CreateBookingInput{
-			OrgID:     "demo-org",
-			TeacherID: "teacher-1",
-			StudentID: "student-1",
-			StartsAt:  time.Now().Add(30 * time.Minute),
-			EndsAt:    time.Now().Add(60 * time.Minute),
-			IdemKey:   "demo",
-		})
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusCreated, view)
-	})
+	port := os.Getenv("SERVER_PORT")
+	if port == "" {
+		port = os.Getenv("APP_PORT")
+	}
+	if port == "" {
+		port = "8080"
+	}
+	if _, err := strconv.Atoi(port); err != nil {
+		port = "8080"
+	}
 
 	server := &http.Server{
-		Addr:         ":" + cfg.App.Port,
-		Handler:      router,
-		ReadTimeout:  cfg.App.ReadTimeout,
-		WriteTimeout: cfg.App.WriteTimeout,
-		IdleTimeout:  cfg.App.IdleTimeout,
+		Addr:         ":" + port,
+		Handler:      application.Router,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  120 * time.Second,
 	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("HTTP server listening", "addr", server.Addr)
+		logger.Info("HTTP server listening", "addr", server.Addr, "base_domain", baseDomain)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()
 
-	shutdownErr := waitForShutdown(logger, server, serverErr)
-	if shutdownErr != nil {
-		return shutdownErr
-	}
-
-	_ = ctx
-	return nil
+	return waitForShutdown(logger, server, serverErr)
 }
 
 func waitForShutdown(logger *slog.Logger, server *http.Server, serverErr <-chan error) error {
@@ -132,9 +109,9 @@ func waitForShutdown(logger *slog.Logger, server *http.Server, serverErr <-chan 
 	return nil
 }
 
-func initLogger(cfg *sharedconfig.Config) *slog.Logger {
+func initLogger(levelStr string) *slog.Logger {
 	level := slog.LevelInfo
-	switch cfg.App.Env {
+	switch levelStr {
 	case "debug":
 		level = slog.LevelDebug
 	case "warn":
@@ -142,7 +119,5 @@ func initLogger(cfg *sharedconfig.Config) *slog.Logger {
 	case "error":
 		level = slog.LevelError
 	}
-
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
-	return slog.New(handler)
+	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 }

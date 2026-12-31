@@ -23,10 +23,8 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 )
 
-// Local replacements to avoid fetching private or moved repositories
+// Local replacement to keep module resolution self-contained
 replace github.com/etkan/server => ./
-
-replace github.com/namy/store => ./
 
 require (
 	github.com/KyleBanks/depth v1.2.1 // indirect

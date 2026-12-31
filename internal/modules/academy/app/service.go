@@ -1,0 +1,90 @@
+package app
+
+import (
+	"context"
+	"strings"
+
+	"github.com/etkan/server/internal/modules/academy/contracts"
+	"github.com/etkan/server/internal/modules/academy/domain"
+	"github.com/etkan/server/internal/platform/events/outbox"
+	"github.com/etkan/server/internal/shared/contracts/clock"
+	"github.com/google/uuid"
+)
+
+const DefaultBaseDomain = "etkan.com"
+
+// Service implements Academy Bounded Context use cases and satisfies contracts.Facade.
+type Service struct {
+	repo       domain.Repository
+	outbox     outbox.Writer
+	clock      clock.Clock
+	baseDomain string
+}
+
+var _ contracts.Facade = (*Service)(nil)
+
+func NewService(repo domain.Repository, outboxWriter outbox.Writer, clk clock.Clock, baseDomain string) *Service {
+	bd := strings.ToLower(strings.TrimSpace(baseDomain))
+	if bd == "" {
+		bd = DefaultBaseDomain
+	}
+	return &Service{
+		repo:       repo,
+		outbox:     outboxWriter,
+		clock:      clk,
+		baseDomain: bd,
+	}
+}
+
+func (s *Service) RegisterAcademy(ctx context.Context, input contracts.RegisterAcademyInput) (contracts.AcademyView, error) {
+	a, err := domain.NewAcademy(input.Name, input.Slug, input.DefaultLocale, s.clock.Now())
+	if err != nil {
+		return contracts.AcademyView{}, err
+	}
+	if err := s.repo.Create(ctx, a); err != nil {
+		return contracts.AcademyView{}, err
+	}
+	if s.outbox != nil {
+		if err := s.outbox.Append(ctx, "academy", a.PullEvents()...); err != nil {
+			return contracts.AcademyView{}, err
+		}
+	}
+	return s.toView(a), nil
+}
+
+func (s *Service) GetByID(ctx context.Context, academyID string) (contracts.AcademyView, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(academyID))
+	if err != nil {
+		return contracts.AcademyView{}, domain.ErrNotFound
+	}
+	a, err := s.repo.GetByID(ctx, parsed)
+	if err != nil {
+		return contracts.AcademyView{}, err
+	}
+	return s.toView(a), nil
+}
+
+func (s *Service) ResolveSlug(ctx context.Context, rawSlug string) (contracts.AcademyView, error) {
+	slug, err := domain.NewSlug(rawSlug)
+	if err != nil {
+		return contracts.AcademyView{}, domain.ErrNotFound
+	}
+	a, err := s.repo.GetBySlug(ctx, slug)
+	if err != nil {
+		return contracts.AcademyView{}, err
+	}
+	return s.toView(a), nil
+}
+
+func (s *Service) toView(a *domain.Academy) contracts.AcademyView {
+	return contracts.AcademyView{
+		ID:            a.ID.String(),
+		Name:          a.Name,
+		Slug:          a.Slug.String(),
+		Subdomain:     a.Slug.String() + "." + s.baseDomain,
+		Plan:          a.Plan,
+		Status:        string(a.Status),
+		DefaultLocale: a.DefaultLocale.String(),
+		Direction:     a.DefaultLocale.Direction(),
+	}
+}
