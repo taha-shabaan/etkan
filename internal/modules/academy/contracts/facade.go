@@ -11,17 +11,11 @@ const (
 	EventAcademyReactivated  = "academy.subscription.reactivated"
 )
 
-// Facade is the public cross-context interface of the Academy Bounded Context.
+// Facade is the narrow read-only cross-context interface of the Academy Bounded Context.
+// Cross-context writes never cross this Facade; they flow via domain events in outbox_events.
 type Facade interface {
-	RegisterAcademy(ctx context.Context, input RegisterAcademyInput) (AcademyView, error)
 	GetByID(ctx context.Context, academyID string) (AcademyView, error)
 	ResolveSlug(ctx context.Context, slug string) (AcademyView, error)
-}
-
-type RegisterAcademyInput struct {
-	Name          string
-	Slug          string
-	DefaultLocale string
 }
 
 type AcademyView struct {

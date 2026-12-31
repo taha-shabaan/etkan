@@ -2,11 +2,13 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
 	"strings"
 
+	"github.com/etkan/server/internal/modules/academy/app"
 	"github.com/etkan/server/internal/modules/academy/contracts"
 	"github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/shared/kernel/locale"
@@ -19,14 +21,20 @@ const (
 	ContextAcademyKey = "academy"
 )
 
+// UseCases defines the Academy application commands & queries invoked by this HTTP adapter.
+type UseCases interface {
+	RegisterAcademy(ctx context.Context, input app.RegisterAcademyInput) (contracts.AcademyView, error)
+	ResolveSlug(ctx context.Context, slug string) (contracts.AcademyView, error)
+}
+
 // Handler exposes Academy registration and subdomain-scoped workspace endpoints.
 type Handler struct {
-	facade     contracts.Facade
+	svc        UseCases
 	baseDomain string
 }
 
-func NewHandler(facade contracts.Facade, baseDomain string) *Handler {
-	return &Handler{facade: facade, baseDomain: baseDomain}
+func NewHandler(svc UseCases, baseDomain string) *Handler {
+	return &Handler{svc: svc, baseDomain: baseDomain}
 }
 
 // Mount attaches Academy routes directly under /api/v1.
@@ -51,7 +59,7 @@ func (h *Handler) registerAcademy(c *gin.Context) {
 		return
 	}
 
-	view, err := h.facade.RegisterAcademy(c.Request.Context(), contracts.RegisterAcademyInput{
+	view, err := h.svc.RegisterAcademy(c.Request.Context(), app.RegisterAcademyInput{
 		Name:          req.Name,
 		Slug:          req.Slug,
 		DefaultLocale: req.DefaultLocale,
@@ -103,7 +111,7 @@ func (h *Handler) ResolveSubdomain() gin.HandlerFunc {
 			return
 		}
 
-		view, err := h.facade.ResolveSlug(c.Request.Context(), slug)
+		view, err := h.svc.ResolveSlug(c.Request.Context(), slug)
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
 				c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "academy not found"})
@@ -114,6 +122,9 @@ func (h *Handler) ResolveSubdomain() gin.HandlerFunc {
 		}
 
 		ctx := tenant.WithTenantID(c.Request.Context(), view.ID)
+		if !locale.IsExplicit(ctx) && view.DefaultLocale != "" {
+			ctx = locale.WithLocale(ctx, view.DefaultLocale)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		c.Set(ContextAcademyKey, view)
 		c.Next()

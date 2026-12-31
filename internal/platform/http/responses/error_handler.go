@@ -4,14 +4,14 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/etkan/server/internal/platform/http/requestctx"
 	domainerrors "github.com/etkan/server/internal/shared/domain/errors"
 	"github.com/etkan/server/internal/shared/i18n"
+	"github.com/etkan/server/internal/shared/kernel/locale"
 )
 
 // HandleDomainError maps domain errors to localized HTTP responses.
 func HandleDomainError(w http.ResponseWriter, r *http.Request, err error, t i18n.Translator) {
-	loc := requestctx.GetLocale(r.Context())
+	loc := locale.GetLocale(r.Context())
 
 	switch {
 	case domainerrors.IsNotFound(err):
@@ -92,18 +92,18 @@ func HandleDomainError(w http.ResponseWriter, r *http.Request, err error, t i18n
 
 // ValidationErrorKey writes a 422 with a localized top-level message.
 func ValidationErrorKey(w http.ResponseWriter, r *http.Request, t i18n.Translator, key i18n.MessageKey, params map[string]string) {
-	loc := requestctx.GetLocale(r.Context())
+	loc := locale.GetLocale(r.Context())
 	ValidationError(w, r, t.T(loc, key, params), nil)
 }
 
 // ErrorKey writes a localized error response.
 func ErrorKey(w http.ResponseWriter, r *http.Request, status int, code string, t i18n.Translator, key i18n.MessageKey, params map[string]string) {
-	loc := requestctx.GetLocale(r.Context())
+	loc := locale.GetLocale(r.Context())
 	Error(w, r, status, code, t.T(loc, key, params))
 }
 
 // SuccessMessage returns a localized success message map.
 func SuccessMessage(r *http.Request, t i18n.Translator, key i18n.MessageKey) map[string]string {
-	loc := requestctx.GetLocale(r.Context())
+	loc := locale.GetLocale(r.Context())
 	return map[string]string{"message": t.T(loc, key)}
 }

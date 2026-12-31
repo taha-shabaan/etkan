@@ -23,6 +23,7 @@ import (
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/etkan/server/internal/shared/i18n"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 // Options holds the minimal runtime settings needed to construct the application.
@@ -37,6 +38,7 @@ type Options struct {
 type ExternalPorts struct {
 	Logger  *slog.Logger
 	DB      *database.Pool
+	Redis   *redis.Client
 	Clock   contractclock.Clock
 	Email   email.Sender
 	Storage storage.Client
@@ -85,7 +87,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			outboxStore = outbox.NewMemoryStore()
 		}
 	}
-	dispatcher := outbox.NewDispatcher(outboxStore, eventBus)
+	dispatcher := outbox.NewDispatcher(outboxStore, eventBus, logger)
 
 	var (
 		academyRepo academydomain.Repository

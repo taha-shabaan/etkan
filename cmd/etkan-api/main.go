@@ -8,13 +8,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	etkanapp "github.com/etkan/server/internal/app"
 	"github.com/etkan/server/internal/platform/app/config"
 	"github.com/etkan/server/internal/platform/database"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -25,20 +26,19 @@ func main() {
 }
 
 func run() error {
-	ctx := context.Background()
-	logger := initLogger(os.Getenv("LOG_LEVEL"))
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	runCtx, stopRun := context.WithCancel(context.Background())
+	defer stopRun()
+
+	logger := initLogger(cfg.App.LogLevel)
 
 	var dbPool *database.Pool
-	if dbURL := os.Getenv("DATABASE_URL"); dbURL != "" {
-		pool, err := database.NewPool(ctx, &config.DatabaseConfig{
-			URL:               dbURL,
-			ApplicationName:   "etkan-api",
-			MaxConns:          25,
-			MinConns:          5,
-			MaxConnLifetime:   30 * time.Minute,
-			MaxConnIdleTime:   5 * time.Minute,
-			HealthCheckPeriod: 5 * time.Minute,
-		}, false)
+	if strings.TrimSpace(cfg.Database.URL) != "" {
+		pool, err := database.NewPool(runCtx, &cfg.Database, false)
 		if err != nil {
 			return fmt.Errorf("connect database: %w", err)
 		}
@@ -46,50 +46,66 @@ func run() error {
 		dbPool = pool
 	}
 
-	baseDomain := os.Getenv("APP_BASE_DOMAIN")
-	if baseDomain == "" {
-		baseDomain = "etkan.com"
+	var redisClient *redis.Client
+	if strings.TrimSpace(cfg.Redis.URL) != "" {
+		if opts, err := redis.ParseURL(cfg.Redis.URL); err == nil {
+			opts.PoolSize = cfg.Redis.PoolSize
+			rc := redis.NewClient(opts)
+			pingCtx, cancel := context.WithTimeout(runCtx, 2*time.Second)
+			if err := rc.Ping(pingCtx).Err(); err == nil {
+				redisClient = rc
+				defer func() { _ = redisClient.Close() }()
+			} else {
+				_ = rc.Close()
+				logger.Warn("redis unreachable at startup; continuing without redis", "url", cfg.Redis.URL, "error", err)
+			}
+			cancel()
+		}
 	}
 
 	application, err := etkanapp.New(
-		etkanapp.Options{BaseDomain: baseDomain},
-		etkanapp.ExternalPorts{Logger: logger, DB: dbPool},
+		etkanapp.Options{
+			BaseDomain:  cfg.App.BaseDomain,
+			CORSOrigins: cfg.Server.CORSOrigins,
+		},
+		etkanapp.ExternalPorts{
+			Logger: logger,
+			DB:     dbPool,
+			Redis:  redisClient,
+		},
 	)
 	if err != nil {
 		return err
 	}
 
-	port := os.Getenv("SERVER_PORT")
-	if port == "" {
-		port = os.Getenv("APP_PORT")
-	}
-	if port == "" {
-		port = "8080"
-	}
-	if _, err := strconv.Atoi(port); err != nil {
-		port = "8080"
-	}
+	// Run in-process Transactional Outbox dispatcher loop until shutdown.
+	go application.Dispatcher.Run(runCtx, 500*time.Millisecond, 50)
 
 	server := &http.Server{
-		Addr:         ":" + port,
+		Addr:         cfg.Addr(),
 		Handler:      application.Router,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		ReadTimeout:  cfg.Server.ReadTimeout,
+		WriteTimeout: cfg.Server.WriteTimeout,
+		IdleTimeout:  cfg.Server.IdleTimeout,
 	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("HTTP server listening", "addr", server.Addr, "base_domain", baseDomain)
+		logger.Info("HTTP server listening", "addr", server.Addr, "base_domain", cfg.App.BaseDomain)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()
 
-	return waitForShutdown(logger, server, serverErr)
+	return waitForShutdown(logger, server, serverErr, stopRun)
 }
 
-func waitForShutdown(logger *slog.Logger, server *http.Server, serverErr <-chan error) error {
+func waitForShutdown(
+	logger *slog.Logger,
+	server *http.Server,
+	serverErr <-chan error,
+	stopWorkers context.CancelFunc,
+) error {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
@@ -97,8 +113,11 @@ func waitForShutdown(logger *slog.Logger, server *http.Server, serverErr <-chan 
 	case sig := <-quit:
 		logger.Info("shutdown signal received", "signal", sig.String())
 	case err := <-serverErr:
+		stopWorkers()
 		return err
 	}
+
+	stopWorkers()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -111,7 +130,7 @@ func waitForShutdown(logger *slog.Logger, server *http.Server, serverErr <-chan 
 
 func initLogger(levelStr string) *slog.Logger {
 	level := slog.LevelInfo
-	switch levelStr {
+	switch strings.ToLower(strings.TrimSpace(levelStr)) {
 	case "debug":
 		level = slog.LevelDebug
 	case "warn":

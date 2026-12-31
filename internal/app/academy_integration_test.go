@@ -7,27 +7,31 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	etkanapp "github.com/etkan/server/internal/app"
+	academypg "github.com/etkan/server/internal/modules/academy/adapters/postgres"
 	academycontracts "github.com/etkan/server/internal/modules/academy/contracts"
+	academydomain "github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/etkan/server/internal/platform/testkit"
 	"github.com/etkan/server/internal/shared/contracts/email"
 	"github.com/etkan/server/internal/shared/contracts/storage"
 	"github.com/etkan/server/internal/shared/domain/event"
+	"github.com/etkan/server/internal/shared/kernel/tenant"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
-func newTestApp(t *testing.T, db *database.Pool) (*etkanapp.Application, *httptest.Server, *testkit.FakeClock) {
+func newTestAppWithOrigins(t *testing.T, db *database.Pool, origins []string) (*etkanapp.Application, *httptest.Server, *testkit.FakeClock) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	clk := testkit.NewFakeClock(time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC))
 	application, err := etkanapp.New(
-		etkanapp.Options{BaseDomain: "etkan.com", CORSOrigins: []string{"*"}},
+		etkanapp.Options{BaseDomain: "etkan.com", CORSOrigins: origins},
 		etkanapp.ExternalPorts{
 			DB:      db,
 			Clock:   clk,
@@ -42,6 +46,11 @@ func newTestApp(t *testing.T, db *database.Pool) (*etkanapp.Application, *httpte
 	srv := httptest.NewServer(application.Router)
 	t.Cleanup(srv.Close)
 	return application, srv, clk
+}
+
+func newTestApp(t *testing.T, db *database.Pool) (*etkanapp.Application, *httptest.Server, *testkit.FakeClock) {
+	t.Helper()
+	return newTestAppWithOrigins(t, db, []string{"*"})
 }
 
 func TestAcademyRegistrationSubdomainAndOutbox(t *testing.T) {
@@ -154,7 +163,31 @@ func TestAcademyRegistrationSubdomainAndOutbox(t *testing.T) {
 		t.Fatalf("expected en/ltr, got %s/%s", current.RequestLocale, current.Direction)
 	}
 
-	// 6. Unknown subdomain -> 404
+	// 6. Register an English-default Academy and verify /academy/current honors DefaultLocale="en" when no header is sent
+	enAcResp, err := client.Post(srv.URL+"/api/v1/academies", "application/json", strings.NewReader(`{"name":"London Quran Institute","slug":"london-quran","default_locale":"en"}`))
+	if err != nil {
+		t.Fatalf("POST en academy: %v", err)
+	}
+	enAcResp.Body.Close()
+	if enAcResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 Created for en academy, got %d", enAcResp.StatusCode)
+	}
+
+	enDefaultReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
+	enDefaultReq.Host = "london-quran.etkan.com"
+	enDefaultResp, err := client.Do(enDefaultReq)
+	if err != nil {
+		t.Fatalf("GET en-default academy: %v", err)
+	}
+	defer enDefaultResp.Body.Close()
+	if err := json.NewDecoder(enDefaultResp.Body).Decode(&current); err != nil {
+		t.Fatalf("decode en-default academy: %v", err)
+	}
+	if current.RequestLocale != "en" || current.Direction != "ltr" {
+		t.Fatalf("expected Academy DefaultLocale en/ltr when no header sent, got %s/%s", current.RequestLocale, current.Direction)
+	}
+
+	// 7. Unknown subdomain -> 404
 	unknownReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
 	unknownReq.Host = "ghost.etkan.com"
 	unknownResp, err := client.Do(unknownReq)
@@ -166,7 +199,7 @@ func TestAcademyRegistrationSubdomainAndOutbox(t *testing.T) {
 		t.Fatalf("expected 404 Not Found, got %d", unknownResp.StatusCode)
 	}
 
-	// 7. Bare domain -> 404
+	// 8. Bare domain -> 404
 	rootReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
 	rootReq.Host = "etkan.com"
 	rootResp, err := client.Do(rootReq)
@@ -178,7 +211,7 @@ func TestAcademyRegistrationSubdomainAndOutbox(t *testing.T) {
 		t.Fatalf("expected 404 Not Found, got %d", rootResp.StatusCode)
 	}
 
-	// 8. Mismatched X-Academy-Slug -> 403 Forbidden
+	// 9. Mismatched X-Academy-Slug -> 403 Forbidden
 	mismatchReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)
 	mismatchReq.Host = "alnoor.etkan.com"
 	mismatchReq.Header.Set("X-Academy-Slug", "other-academy")
@@ -189,6 +222,38 @@ func TestAcademyRegistrationSubdomainAndOutbox(t *testing.T) {
 	mismatchResp.Body.Close()
 	if mismatchResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden, got %d", mismatchResp.StatusCode)
+	}
+}
+
+func TestGlobalCORSMiddleware(t *testing.T) {
+	_, srv, _ := newTestAppWithOrigins(t, nil, []string{"https://alnoor.etkan.com"})
+
+	// Allowed Origin preflight
+	preflight, _ := http.NewRequest(http.MethodOptions, srv.URL+"/api/v1/academies", nil)
+	preflight.Header.Set("Origin", "https://alnoor.etkan.com")
+	preflight.Header.Set("Access-Control-Request-Method", "POST")
+	resp, err := srv.Client().Do(preflight)
+	if err != nil {
+		t.Fatalf("OPTIONS preflight: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 200/204 on CORS preflight, got %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "https://alnoor.etkan.com" {
+		t.Fatalf("expected Access-Control-Allow-Origin https://alnoor.etkan.com, got %q", got)
+	}
+
+	// Disallowed Origin omits Access-Control-Allow-Origin
+	badReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/health", nil)
+	badReq.Header.Set("Origin", "https://evil.example.com")
+	badResp, err := srv.Client().Do(badReq)
+	if err != nil {
+		t.Fatalf("GET disallowed origin: %v", err)
+	}
+	badResp.Body.Close()
+	if got := badResp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected empty Access-Control-Allow-Origin for disallowed origin, got %q", got)
 	}
 }
 
@@ -246,7 +311,8 @@ func TestExternalBoundaryFakes(t *testing.T) {
 
 func TestAcademyPostgresIntegration(t *testing.T) {
 	testDB := testkit.OpenTestDB(t)
-	application, srv, _ := newTestApp(t, &database.Pool{Pool: testDB.Pool})
+	pool := &database.Pool{Pool: testDB.Pool}
+	application, srv, clk := newTestApp(t, pool)
 
 	var received []event.Event
 	application.EventBus.Subscribe(academycontracts.EventAcademyRegistered, func(_ context.Context, evt event.Event) error {
@@ -258,6 +324,8 @@ func TestAcademyPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST /academies (pg): %v", err)
 	}
+	var created academycontracts.AcademyView
+	_ = json.NewDecoder(resp.Body).Decode(&created)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d", resp.StatusCode)
@@ -278,5 +346,97 @@ func TestAcademyPostgresIntegration(t *testing.T) {
 	defer getResp.Body.Close()
 	if getResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", getResp.StatusCode)
+	}
+
+	// Verify GraceEndsAt round-trips through Postgres and EnforceSoftLock succeeds after reload.
+	repo := academypg.NewRepository(pool)
+	acID := uuid.MustParse(created.ID)
+	ac, err := repo.GetByID(t.Context(), acID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if err := ac.EnterGracePeriod(clk.Now()); err != nil {
+		t.Fatalf("EnterGracePeriod: %v", err)
+	}
+	if err := repo.Save(t.Context(), ac); err != nil {
+		t.Fatalf("Save grace_period: %v", err)
+	}
+	clk.Advance(academydomain.GracePeriodDuration + time.Minute)
+	reloaded, err := repo.GetByID(t.Context(), acID)
+	if err != nil {
+		t.Fatalf("reload after grace_period: %v", err)
+	}
+	if reloaded.GraceEndsAt == nil {
+		t.Fatalf("expected GraceEndsAt to round-trip in Postgres")
+	}
+	if err := reloaded.EnforceSoftLock(clk.Now()); err != nil {
+		t.Fatalf("EnforceSoftLock after reload: %v", err)
+	}
+	if err := repo.Save(t.Context(), reloaded); err != nil {
+		t.Fatalf("Save read_only_lock: %v", err)
+	}
+
+	// Verify defense-in-depth PostgreSQL RLS hides rows belonging to another Academy inside WithinTx.
+	otherAc, err := academydomain.NewAcademy("Other Academy", "other-rls", "ar", clk.Now())
+	if err != nil {
+		t.Fatalf("NewAcademy other: %v", err)
+	}
+	if err := repo.Create(t.Context(), otherAc); err != nil {
+		t.Fatalf("Create other academy: %v", err)
+	}
+	userID := uuid.New()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1, 'rls@example.com', 'hash', 'A', 'B', 'active')`,
+		userID,
+	); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO organization_memberships (org_id, user_id, role, status) VALUES ($1, $2, 'owner', 'active')`,
+		otherAc.ID, userID,
+	); err != nil {
+		t.Fatalf("seed membership: %v", err)
+	}
+
+	txMgr := database.NewTxManager(pool)
+	scopedCtx := tenant.WithTenantID(t.Context(), acID.String())
+	if err := txMgr.WithinTx(scopedCtx, func(txCtx context.Context) error {
+		var count int
+		if err := pool.QueryRow(txCtx, `SELECT COUNT(*) FROM organization_memberships`).Scan(&count); err != nil {
+			return err
+		}
+		if count != 0 {
+			t.Fatalf("RLS leak: expected 0 memberships visible to %s, got %d", acID, count)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithinTx RLS check: %v", err)
+	}
+
+	// Verify OpenTestDB supports parallel concurrent schemas with citext without collision.
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			otherDB := testkit.OpenTestDB(t)
+			var slug string
+			if err := otherDB.Pool.QueryRow(t.Context(), `SELECT 'Concurrent'::citext::text`).Scan(&slug); err != nil {
+				t.Errorf("concurrent citext query failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestRedisHarnessIntegration(t *testing.T) {
+	tr := testkit.OpenTestRedis(t)
+	key := tr.Key("ping_check")
+	if err := tr.Client.Set(t.Context(), key, "ok", 10*time.Second).Err(); err != nil {
+		t.Fatalf("redis set: %v", err)
+	}
+	got, err := tr.Client.Get(t.Context(), key).Result()
+	if err != nil || got != "ok" {
+		t.Fatalf("redis get: got=%q err=%v", got, err)
 	}
 }

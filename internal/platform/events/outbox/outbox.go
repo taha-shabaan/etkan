@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -41,6 +42,28 @@ type Store interface {
 	MarkPublished(ctx context.Context, id uuid.UUID, publishedAt time.Time) error
 }
 
+func prepareRecord(aggregateType string, evt event.Event) (Record, error) {
+	payload, err := json.Marshal(evt)
+	if err != nil {
+		return Record{}, fmt.Errorf("marshal outbox event %s: %w", evt.EventType(), err)
+	}
+	var orgPtr *uuid.UUID
+	if tid := evt.TenantID(); tid != uuid.Nil {
+		tidCopy := tid
+		orgPtr = &tidCopy
+	}
+	return Record{
+		ID:            evt.EventID(),
+		OrgID:         orgPtr,
+		AggregateType: aggregateType,
+		AggregateID:   evt.AggregateID().String(),
+		EventType:     evt.EventType(),
+		Payload:       payload,
+		OccurredAt:    evt.OccurredAt(),
+		Raw:           evt,
+	}, nil
+}
+
 // MemoryStore is an in-memory Outbox Store for fast unit & HTTP tests.
 type MemoryStore struct {
 	mu      sync.Mutex
@@ -58,25 +81,11 @@ func (s *MemoryStore) Append(_ context.Context, aggregateType string, events ...
 		if evt == nil {
 			continue
 		}
-		payload, err := json.Marshal(evt)
+		rec, err := prepareRecord(aggregateType, evt)
 		if err != nil {
-			return fmt.Errorf("marshal outbox event %s: %w", evt.EventType(), err)
+			return err
 		}
-		tid := evt.TenantID()
-		var orgPtr *uuid.UUID
-		if tid != uuid.Nil {
-			orgPtr = &tid
-		}
-		s.records = append(s.records, Record{
-			ID:            evt.EventID(),
-			OrgID:         orgPtr,
-			AggregateType: aggregateType,
-			AggregateID:   evt.AggregateID().String(),
-			EventType:     evt.EventType(),
-			Payload:       payload,
-			OccurredAt:    evt.OccurredAt(),
-			Raw:           evt,
-		})
+		s.records = append(s.records, rec)
 	}
 	return nil
 }
@@ -136,16 +145,12 @@ func (s *PostgresStore) Append(ctx context.Context, aggregateType string, events
 		if evt == nil {
 			continue
 		}
-		payload, err := json.Marshal(evt)
+		rec, err := prepareRecord(aggregateType, evt)
 		if err != nil {
-			return fmt.Errorf("marshal outbox event %s: %w", evt.EventType(), err)
-		}
-		var orgID any
-		if tid := evt.TenantID(); tid != uuid.Nil {
-			orgID = tid
+			return err
 		}
 		if _, err := s.pool.Exec(ctx, q,
-			evt.EventID(), orgID, aggregateType, evt.AggregateID().String(), evt.EventType(), payload, evt.OccurredAt(),
+			rec.ID, rec.OrgID, rec.AggregateType, rec.AggregateID, rec.EventType, rec.Payload, rec.OccurredAt,
 		); err != nil {
 			return fmt.Errorf("insert outbox_events: %w", err)
 		}
@@ -195,12 +200,17 @@ type Envelope struct {
 
 // Dispatcher relays pending outbox records to the in-process EventBus.
 type Dispatcher struct {
-	store Store
-	bus   bus.EventBus
+	store  Store
+	bus    bus.EventBus
+	logger *slog.Logger
 }
 
-func NewDispatcher(store Store, eventBus bus.EventBus) *Dispatcher {
-	return &Dispatcher{store: store, bus: eventBus}
+func NewDispatcher(store Store, eventBus bus.EventBus, logger ...*slog.Logger) *Dispatcher {
+	var log *slog.Logger
+	if len(logger) > 0 {
+		log = logger[0]
+	}
+	return &Dispatcher{store: store, bus: eventBus, logger: log}
 }
 
 // DispatchOnce flushes up to limit pending outbox records through the EventBus.
@@ -240,4 +250,27 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context, limit int) (int, error) {
 		dispatched++
 	}
 	return dispatched, nil
+}
+
+// Run polls and dispatches pending outbox events until ctx is cancelled.
+func (d *Dispatcher) Run(ctx context.Context, interval time.Duration, batchSize int) {
+	if interval <= 0 {
+		interval = 500 * time.Millisecond
+	}
+	if batchSize <= 0 {
+		batchSize = 50
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := d.DispatchOnce(ctx, batchSize); err != nil && ctx.Err() == nil && d.logger != nil {
+				d.logger.Warn("outbox dispatch cycle failed", "error", err)
+			}
+		}
+	}
 }

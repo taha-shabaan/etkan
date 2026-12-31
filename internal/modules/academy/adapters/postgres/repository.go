@@ -34,6 +34,7 @@ func (r *Repository) Create(ctx context.Context, a *domain.Academy) error {
 		Status:        string(a.Status),
 		Plan:          a.Plan,
 		DefaultLocale: a.DefaultLocale.String(),
+		GraceEndsAt:   normalizeTimePtr(a.GraceEndsAt),
 		CreatedAt:     a.CreatedAt,
 		UpdatedAt:     a.UpdatedAt,
 	})
@@ -54,6 +55,7 @@ func (r *Repository) Save(ctx context.Context, a *domain.Academy) error {
 		Status:        string(a.Status),
 		Plan:          a.Plan,
 		DefaultLocale: a.DefaultLocale.String(),
+		GraceEndsAt:   normalizeTimePtr(a.GraceEndsAt),
 		UpdatedAt:     a.UpdatedAt,
 	})
 	if err != nil {
@@ -73,7 +75,7 @@ func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Academy
 		}
 		return nil, err
 	}
-	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.CreatedAt, row.UpdatedAt), nil
+	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.GraceEndsAt, row.CreatedAt, row.UpdatedAt), nil
 }
 
 func (r *Repository) GetBySlug(ctx context.Context, slug domain.Slug) (*domain.Academy, error) {
@@ -84,12 +86,21 @@ func (r *Repository) GetBySlug(ctx context.Context, slug domain.Slug) (*domain.A
 		}
 		return nil, err
 	}
-	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.CreatedAt, row.UpdatedAt), nil
+	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.GraceEndsAt, row.CreatedAt, row.UpdatedAt), nil
+}
+
+func normalizeTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
 }
 
 func toDomain(
 	id uuid.UUID,
 	name, slug, status, plan, defaultLocale string,
+	graceEndsAt *time.Time,
 	createdAt, updatedAt time.Time,
 ) *domain.Academy {
 	return &domain.Academy{
@@ -99,6 +110,7 @@ func toDomain(
 		Status:        domain.Status(status),
 		Plan:          plan,
 		DefaultLocale: domain.Locale(defaultLocale),
+		GraceEndsAt:   normalizeTimePtr(graceEndsAt),
 		CreatedAt:     createdAt.UTC(),
 		UpdatedAt:     updatedAt.UTC(),
 	}

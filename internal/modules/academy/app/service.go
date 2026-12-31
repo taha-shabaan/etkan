@@ -45,7 +45,14 @@ func NewService(
 	}
 }
 
-func (s *Service) RegisterAcademy(ctx context.Context, input contracts.RegisterAcademyInput) (contracts.AcademyView, error) {
+// RegisterAcademyInput carries the command payload for registering a new Academy.
+type RegisterAcademyInput struct {
+	Name          string
+	Slug          string
+	DefaultLocale string
+}
+
+func (s *Service) RegisterAcademy(ctx context.Context, input RegisterAcademyInput) (contracts.AcademyView, error) {
 	a, err := domain.NewAcademy(input.Name, input.Slug, input.DefaultLocale, s.clock.Now())
 	if err != nil {
 		return contracts.AcademyView{}, err

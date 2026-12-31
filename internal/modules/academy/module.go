@@ -32,7 +32,7 @@ func NewModule(
 	}
 }
 
-// Facade returns the narrow cross-context read/write contract.
+// Facade returns the narrow cross-context read-only contract.
 func (m *Module) Facade() contracts.Facade {
 	return m.service
 }

@@ -86,6 +86,7 @@ func checkImportRules(t *testing.T, filePath, relDir, impPath string) {
 			"github.com/redis/go-redis",
 			"net/http",
 			"database/sql",
+			modulePrefix + "internal/modules/",
 			modulePrefix + "internal/platform/",
 			modulePrefix + "internal/infrastructure/",
 			modulePrefix + "internal/app",

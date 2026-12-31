@@ -7,7 +7,7 @@ CREATE TABLE organizations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   slug citext NOT NULL UNIQUE,
-  status text NOT NULL CHECK (status IN ('active','grace_period','read_only_lock','suspended','deleted')),
+  status text NOT NULL CHECK (status IN ('active','suspended','deleted')),
   plan text NOT NULL DEFAULT 'free',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()

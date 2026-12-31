@@ -52,8 +52,9 @@ type AppConfig struct {
 }
 
 // DatabaseConfig contains PostgreSQL connection settings.
+// In development, an empty URL boots the API in in-memory mode; production/staging require DATABASE_URL.
 type DatabaseConfig struct {
-	URL               string        `envconfig:"DATABASE_URL" required:"true"`
+	URL               string        `envconfig:"DATABASE_URL"`
 	ApplicationName   string        `envconfig:"DB_APPLICATION_NAME" default:"etkan-api"`
 	MaxConns          int32         `envconfig:"DB_MAX_CONNS" default:"25"`
 	MinConns          int32         `envconfig:"DB_MIN_CONNS" default:"5"`
@@ -62,15 +63,15 @@ type DatabaseConfig struct {
 	HealthCheckPeriod time.Duration `envconfig:"DB_HEALTH_CHECK_PERIOD" default:"5m"`
 }
 
-// RedisConfig contains Redis connection settings.
+// RedisConfig contains Redis connection settings (port 6380 matches local docker-compose.yml).
 type RedisConfig struct {
-	URL      string `envconfig:"REDIS_URL" default:"redis://localhost:6379"`
+	URL      string `envconfig:"REDIS_URL" default:"redis://localhost:6380"`
 	PoolSize int    `envconfig:"REDIS_POOL_SIZE" default:"10"`
 }
 
 // JWTConfig contains JWT authentication settings.
 type JWTConfig struct {
-	Secret          string        `envconfig:"JWT_SECRET" required:"true"`
+	Secret          string        `envconfig:"JWT_SECRET"`
 	AccessTokenTTL  time.Duration `envconfig:"JWT_ACCESS_TTL" default:"15m"`
 	RefreshTokenTTL time.Duration `envconfig:"JWT_REFRESH_TTL" default:"168h"`
 }
@@ -196,6 +197,16 @@ func Load() (*Config, error) {
 	}
 	if !cfg.App.Environment.IsValid() {
 		return nil, fmt.Errorf("invalid APP_ENV %q: must be one of: development, production, staging", cfg.App.Environment)
+	}
+	if !cfg.IsDevelopment() {
+		if strings.TrimSpace(cfg.Database.URL) == "" {
+			return nil, fmt.Errorf("DATABASE_URL is required in %s", cfg.App.Environment)
+		}
+		if strings.TrimSpace(cfg.JWT.Secret) == "" {
+			return nil, fmt.Errorf("JWT_SECRET is required in %s", cfg.App.Environment)
+		}
+	} else if strings.TrimSpace(cfg.JWT.Secret) == "" {
+		cfg.JWT.Secret = "etkan-dev-only-jwt-secret-change-me"
 	}
 	if raw, set := os.LookupEnv("CORS_ORIGINS"); set && strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("CORS_ORIGINS is required")

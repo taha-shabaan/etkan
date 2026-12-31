@@ -24,14 +24,22 @@ func NewRepository() *Repository {
 	}
 }
 
+func cloneAcademy(a *domain.Academy) *domain.Academy {
+	cp := *a
+	if a.GraceEndsAt != nil {
+		ts := a.GraceEndsAt.UTC()
+		cp.GraceEndsAt = &ts
+	}
+	return &cp
+}
+
 func (r *Repository) Create(_ context.Context, a *domain.Academy) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.bySlug[a.Slug]; exists {
 		return domain.ErrSlugTaken
 	}
-	cp := *a
-	r.byID[a.ID] = &cp
+	r.byID[a.ID] = cloneAcademy(a)
 	r.bySlug[a.Slug] = a.ID
 	return nil
 }
@@ -42,8 +50,7 @@ func (r *Repository) Save(_ context.Context, a *domain.Academy) error {
 	if _, exists := r.byID[a.ID]; !exists {
 		return domain.ErrNotFound
 	}
-	cp := *a
-	r.byID[a.ID] = &cp
+	r.byID[a.ID] = cloneAcademy(a)
 	r.bySlug[a.Slug] = a.ID
 	return nil
 }
@@ -55,8 +62,7 @@ func (r *Repository) GetByID(_ context.Context, id uuid.UUID) (*domain.Academy, 
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	cp := *a
-	return &cp, nil
+	return cloneAcademy(a), nil
 }
 
 func (r *Repository) GetBySlug(_ context.Context, slug domain.Slug) (*domain.Academy, error) {
@@ -66,6 +72,5 @@ func (r *Repository) GetBySlug(_ context.Context, slug domain.Slug) (*domain.Aca
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	cp := *r.byID[id]
-	return &cp, nil
+	return cloneAcademy(r.byID[id]), nil
 }

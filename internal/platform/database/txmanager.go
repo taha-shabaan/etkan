@@ -54,6 +54,9 @@ func (m *TxManagerAdapter) WithinTx(ctx context.Context, fn func(ctx context.Con
 	}()
 
 	if orgID := tenant.GetTenantID(ctx); orgID != "" {
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE etkan_app"); err != nil {
+			return fmt.Errorf("set rls app role: %w", err)
+		}
 		if _, err := tx.Exec(ctx, "SELECT set_config('app.current_org_id', $1, true)", orgID); err != nil {
 			return fmt.Errorf("set rls tenant context: %w", err)
 		}

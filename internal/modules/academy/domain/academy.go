@@ -82,10 +82,7 @@ func NewLocale(raw string) (Locale, error) {
 func (l Locale) String() string { return string(l) }
 
 func (l Locale) Direction() string {
-	if l == "en" {
-		return "ltr"
-	}
-	return "rtl"
+	return DirectionForLocale(string(l))
 }
 
 // DirectionForLocale returns HTML text direction for any locale string.

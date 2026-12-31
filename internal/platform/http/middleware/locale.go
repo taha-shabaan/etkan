@@ -28,24 +28,29 @@ func Locale(defaultLang string) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			lang := resolveLocale(r, defaultLang)
-			ctx := locale.WithLocale(r.Context(), lang)
+			lang, explicit := resolveLocale(r, defaultLang)
+			var ctx = r.Context()
+			if explicit {
+				ctx = locale.WithExplicitLocale(ctx, lang)
+			} else {
+				ctx = locale.WithLocale(ctx, lang)
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-func resolveLocale(r *http.Request, defaultLang string) string {
+func resolveLocale(r *http.Request, defaultLang string) (string, bool) {
 	if override := strings.TrimSpace(r.Header.Get(HeaderLocale)); override != "" {
 		if loc := matchSupported(normalizeTag(override)); loc != "" {
-			return loc
+			return loc, true
 		}
 	}
 
 	if best := parseAcceptLanguage(r.Header.Get(HeaderAcceptLanguage)); best != "" {
-		return best
+		return best, true
 	}
-	return defaultLang
+	return defaultLang, false
 }
 
 func parseAcceptLanguage(header string) string {
