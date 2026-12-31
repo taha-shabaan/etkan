@@ -246,7 +246,13 @@ func TestExternalBoundaryFakes(t *testing.T) {
 
 func TestAcademyPostgresIntegration(t *testing.T) {
 	testDB := testkit.OpenTestDB(t)
-	_, srv, _ := newTestApp(t, &database.Pool{Pool: testDB.Pool})
+	application, srv, _ := newTestApp(t, &database.Pool{Pool: testDB.Pool})
+
+	var received []event.Event
+	application.EventBus.Subscribe(academycontracts.EventAcademyRegistered, func(_ context.Context, evt event.Event) error {
+		received = append(received, evt)
+		return nil
+	})
 
 	resp, err := srv.Client().Post(srv.URL+"/api/v1/academies", "application/json", strings.NewReader(`{"name":"Iqra Circle","slug":"iqra-circle"}`))
 	if err != nil {
@@ -255,6 +261,12 @@ func TestAcademyPostgresIntegration(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 Created, got %d", resp.StatusCode)
+	}
+
+	// Verify Transactional Outbox persisted and dispatches AcademyRegistered from real Postgres.
+	n, err := application.Dispatcher.DispatchOnce(t.Context(), 10)
+	if err != nil || n != 1 || len(received) != 1 {
+		t.Fatalf("expected 1 dispatched AcademyRegistered event from postgres outbox, got n=%d received=%d err=%v", n, len(received), err)
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/academy/current", nil)

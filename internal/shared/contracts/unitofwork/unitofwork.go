@@ -24,4 +24,7 @@ type Tx interface {
 // TxManager provides transaction lifecycle management.
 type TxManager interface {
 	Begin(ctx context.Context) (Tx, error)
+	// WithinTx runs fn inside a single atomic transaction (reusing an active tx in ctx if present),
+	// sets transaction-local tenant context for PostgreSQL RLS, and commits or rolls back safely.
+	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
 }

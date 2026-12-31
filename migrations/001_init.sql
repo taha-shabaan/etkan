@@ -1,11 +1,13 @@
+-- +goose Up
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS citext;
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 CREATE TABLE organizations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   slug citext NOT NULL UNIQUE,
-  status text NOT NULL CHECK (status IN ('active','suspended','deleted')),
+  status text NOT NULL CHECK (status IN ('active','grace_period','read_only_lock','suspended','deleted')),
   plan text NOT NULL DEFAULT 'free',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -130,3 +132,14 @@ CREATE TABLE outbox_events (
   published_at timestamptz,
   attempts int NOT NULL DEFAULT 0
 );
+
+-- +goose Down
+DROP TABLE IF EXISTS outbox_events;
+DROP TABLE IF EXISTS quran_assignments;
+DROP TABLE IF EXISTS notification_deliveries;
+DROP TABLE IF EXISTS payment_subscriptions;
+DROP TABLE IF EXISTS scheduling_bookings;
+DROP TABLE IF EXISTS auth_sessions;
+DROP TABLE IF EXISTS organization_memberships;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS organizations;

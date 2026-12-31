@@ -20,6 +20,7 @@ import (
 	contractclock "github.com/etkan/server/internal/shared/contracts/clock"
 	"github.com/etkan/server/internal/shared/contracts/email"
 	"github.com/etkan/server/internal/shared/contracts/storage"
+	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/etkan/server/internal/shared/i18n"
 	"github.com/gin-gonic/gin"
 )
@@ -86,13 +87,17 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	}
 	dispatcher := outbox.NewDispatcher(outboxStore, eventBus)
 
-	var academyRepo academydomain.Repository
+	var (
+		academyRepo academydomain.Repository
+		txManager   unitofwork.TxManager
+	)
 	if ports.DB != nil {
-		academyRepo = academypg.NewRepository(ports.DB.Pool)
+		academyRepo = academypg.NewRepository(ports.DB)
+		txManager = database.NewTxManager(ports.DB)
 	} else {
 		academyRepo = academymem.NewRepository()
 	}
-	academyMod := academy.NewModule(academyRepo, outboxStore, clk, baseDomain)
+	academyMod := academy.NewModule(academyRepo, txManager, outboxStore, clk, baseDomain)
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
 	routing.MountHealth(router, ports.DB)

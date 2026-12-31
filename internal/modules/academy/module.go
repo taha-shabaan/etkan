@@ -8,6 +8,7 @@ import (
 	"github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/platform/events/outbox"
 	"github.com/etkan/server/internal/shared/contracts/clock"
+	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,8 +18,14 @@ type Module struct {
 	handler *academyhttp.Handler
 }
 
-func NewModule(repo domain.Repository, outboxWriter outbox.Writer, clk clock.Clock, baseDomain string) *Module {
-	svc := app.NewService(repo, outboxWriter, clk, baseDomain)
+func NewModule(
+	repo domain.Repository,
+	txManager unitofwork.TxManager,
+	outboxWriter outbox.Writer,
+	clk clock.Clock,
+	baseDomain string,
+) *Module {
+	svc := app.NewService(repo, txManager, outboxWriter, clk, baseDomain)
 	return &Module{
 		service: svc,
 		handler: academyhttp.NewHandler(svc, baseDomain),

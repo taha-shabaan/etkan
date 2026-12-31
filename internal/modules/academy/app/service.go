@@ -8,6 +8,7 @@ import (
 	"github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/platform/events/outbox"
 	"github.com/etkan/server/internal/shared/contracts/clock"
+	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/google/uuid"
 )
 
@@ -16,6 +17,7 @@ const DefaultBaseDomain = "etkan.com"
 // Service implements Academy Bounded Context use cases and satisfies contracts.Facade.
 type Service struct {
 	repo       domain.Repository
+	txManager  unitofwork.TxManager
 	outbox     outbox.Writer
 	clock      clock.Clock
 	baseDomain string
@@ -23,13 +25,20 @@ type Service struct {
 
 var _ contracts.Facade = (*Service)(nil)
 
-func NewService(repo domain.Repository, outboxWriter outbox.Writer, clk clock.Clock, baseDomain string) *Service {
+func NewService(
+	repo domain.Repository,
+	txManager unitofwork.TxManager,
+	outboxWriter outbox.Writer,
+	clk clock.Clock,
+	baseDomain string,
+) *Service {
 	bd := strings.ToLower(strings.TrimSpace(baseDomain))
 	if bd == "" {
 		bd = DefaultBaseDomain
 	}
 	return &Service{
 		repo:       repo,
+		txManager:  txManager,
 		outbox:     outboxWriter,
 		clock:      clk,
 		baseDomain: bd,
@@ -41,11 +50,25 @@ func (s *Service) RegisterAcademy(ctx context.Context, input contracts.RegisterA
 	if err != nil {
 		return contracts.AcademyView{}, err
 	}
-	if err := s.repo.Create(ctx, a); err != nil {
-		return contracts.AcademyView{}, err
+
+	writeFn := func(txCtx context.Context) error {
+		if err := s.repo.Create(txCtx, a); err != nil {
+			return err
+		}
+		if s.outbox != nil {
+			if err := s.outbox.Append(txCtx, "academy", a.PullEvents()...); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if s.outbox != nil {
-		if err := s.outbox.Append(ctx, "academy", a.PullEvents()...); err != nil {
+
+	if s.txManager != nil {
+		if err := s.txManager.WithinTx(ctx, writeFn); err != nil {
+			return contracts.AcademyView{}, err
+		}
+	} else {
+		if err := writeFn(ctx); err != nil {
 			return contracts.AcademyView{}, err
 		}
 	}

@@ -1,39 +1,61 @@
-version: '3.9'
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: etkan
       POSTGRES_PASSWORD: etkan
       POSTGRES_DB: etkan
     ports:
-      - "5432:5432"
+      - "5436:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U etkan -d etkan"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - etkan_pgdata:/var/lib/postgresql/data
 
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: etkan
+      MINIO_ROOT_PASSWORD: etkanminio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - etkan_minio:/data
 
   api:
     build:
       context: .
       dockerfile: docker/Dockerfile
     environment:
-      APP_PORT: 8080
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USER: etkan
-      DB_PASSWORD: etkan
-      DB_NAME: etkan
-      REDIS_ADDR: redis:6379
+      APP_ENV: development
+      APP_BASE_DOMAIN: etkan.com
+      SERVER_PORT: 8080
+      DATABASE_URL: postgres://etkan:etkan@postgres:5432/etkan?sslmode=disable
+      REDIS_URL: redis://redis:6379
       JWT_SECRET: change-me-in-production
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       - "8080:8080"
 
 volumes:
-  pgdata:
+  etkan_pgdata:
+  etkan_minio:
