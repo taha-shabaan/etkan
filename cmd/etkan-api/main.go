@@ -67,6 +67,7 @@ func run() error {
 		etkanapp.Options{
 			BaseDomain:  cfg.App.BaseDomain,
 			CORSOrigins: cfg.Server.CORSOrigins,
+			JWTSecret:   cfg.JWT.Secret,
 		},
 		etkanapp.ExternalPorts{
 			Logger: logger,

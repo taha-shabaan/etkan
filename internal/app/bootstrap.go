@@ -2,9 +2,11 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/etkan/server/internal/modules/academy"
 	academymem "github.com/etkan/server/internal/modules/academy/adapters/memory"
@@ -14,22 +16,36 @@ import (
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/etkan/server/internal/platform/events/internalbus"
 	"github.com/etkan/server/internal/platform/events/outbox"
+	"github.com/etkan/server/internal/platform/http/middleware"
 	"github.com/etkan/server/internal/platform/http/routing"
 	"github.com/etkan/server/internal/platform/idgen"
+	"github.com/etkan/server/internal/platform/security/jwt"
 	contractbus "github.com/etkan/server/internal/shared/contracts/bus"
 	contractclock "github.com/etkan/server/internal/shared/contracts/clock"
 	"github.com/etkan/server/internal/shared/contracts/email"
+	"github.com/etkan/server/internal/shared/contracts/iamreader"
+	"github.com/etkan/server/internal/shared/contracts/security"
 	"github.com/etkan/server/internal/shared/contracts/storage"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/etkan/server/internal/shared/i18n"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
+
+type lazyIAMReader struct {
+	fn func() *academy.Module
+}
+
+func (l *lazyIAMReader) LoadUserAuth(ctx context.Context, tenantID, userID uuid.UUID) (iamreader.UserAuth, error) {
+	return l.fn().IAMReader().LoadUserAuth(ctx, tenantID, userID)
+}
 
 // Options holds the minimal runtime settings needed to construct the application.
 type Options struct {
 	BaseDomain  string
 	CORSOrigins []string
+	JWTSecret   string
 }
 
 // ExternalPorts holds swappable infrastructure and third-party adapters.
@@ -45,13 +61,14 @@ type ExternalPorts struct {
 	Outbox  outbox.Store
 }
 
-// Application exposes the wired Gin router, EventBus, and Outbox dispatcher.
+// Application exposes the wired Gin router, EventBus, TokenManager, and Outbox dispatcher.
 type Application struct {
-	Router     *gin.Engine
-	EventBus   contractbus.EventBus
-	Outbox     outbox.Store
-	Dispatcher *outbox.Dispatcher
-	Academy    *academy.Module
+	Router       *gin.Engine
+	EventBus     contractbus.EventBus
+	Outbox       outbox.Store
+	Dispatcher   *outbox.Dispatcher
+	Academy      *academy.Module
+	TokenManager security.TokenManager
 }
 
 // New constructs the full Etkan Modular Monolith through one composition root.
@@ -72,11 +89,17 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if len(corsOrigins) == 0 {
 		corsOrigins = []string{"*"}
 	}
+	jwtSecret := opts.JWTSecret
+	if jwtSecret == "" {
+		jwtSecret = "etkan-dev-only-jwt-secret-change-me"
+	}
 
 	translator, err := i18n.NewEmbeddedTranslator()
 	if err != nil {
 		return nil, fmt.Errorf("init translator: %w", err)
 	}
+
+	tokenMgr := jwt.NewManager(jwtSecret, 15*time.Minute, 168*time.Hour)
 
 	eventBus := internalbus.New(logger)
 	outboxStore := ports.Outbox
@@ -91,15 +114,33 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 
 	var (
 		academyRepo academydomain.Repository
+		rbacRepo    academydomain.RBACRepository
 		txManager   unitofwork.TxManager
 	)
 	if ports.DB != nil {
 		academyRepo = academypg.NewRepository(ports.DB)
+		rbacRepo = academypg.NewRBACRepository(ports.DB)
 		txManager = database.NewTxManager(ports.DB)
 	} else {
 		academyRepo = academymem.NewRepository()
+		rbacRepo = academymem.NewRBACRepository()
 	}
-	academyMod := academy.NewModule(academyRepo, txManager, outboxStore, clk, baseDomain)
+
+	// Build Academy module with RequireAuth + RequirePermission("roles.manage") protecting RBAC routes.
+	var academyMod *academy.Module
+	// We construct the service first via NewModule with lazy IAMReader closure or two-step:
+	// pass a wrapper that delegates to academyMod.IAMReader().
+	lazyIAM := &lazyIAMReader{fn: func() *academy.Module { return academyMod }}
+	academyMod = academy.NewModule(
+		academyRepo,
+		rbacRepo,
+		txManager,
+		outboxStore,
+		clk,
+		baseDomain,
+		middleware.RequireAuth(tokenMgr, lazyIAM, translator, logger),
+		middleware.RequirePermission("roles.manage", translator),
+	)
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
 	routing.MountHealth(router, ports.DB)
@@ -107,10 +148,11 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	academyMod.MountRoutes(v1)
 
 	return &Application{
-		Router:     router,
-		EventBus:   eventBus,
-		Outbox:     outboxStore,
-		Dispatcher: dispatcher,
-		Academy:    academyMod,
+		Router:       router,
+		EventBus:     eventBus,
+		Outbox:       outboxStore,
+		Dispatcher:   dispatcher,
+		Academy:      academyMod,
+		TokenManager: tokenMgr,
 	}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/platform/events/outbox"
 	"github.com/etkan/server/internal/shared/contracts/clock"
+	"github.com/etkan/server/internal/shared/contracts/iamreader"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/gin-gonic/gin"
 )
@@ -20,20 +21,27 @@ type Module struct {
 
 func NewModule(
 	repo domain.Repository,
+	rbacRepo domain.RBACRepository,
 	txManager unitofwork.TxManager,
 	outboxWriter outbox.Writer,
 	clk clock.Clock,
 	baseDomain string,
+	authMiddlewares ...gin.HandlerFunc,
 ) *Module {
-	svc := app.NewService(repo, txManager, outboxWriter, clk, baseDomain)
+	svc := app.NewService(repo, rbacRepo, txManager, outboxWriter, clk, baseDomain)
 	return &Module{
 		service: svc,
-		handler: academyhttp.NewHandler(svc, baseDomain),
+		handler: academyhttp.NewHandler(svc, baseDomain, authMiddlewares...),
 	}
 }
 
 // Facade returns the narrow cross-context read-only contract.
 func (m *Module) Facade() contracts.Facade {
+	return m.service
+}
+
+// IAMReader returns the read-only permission/role snapshot reader for RequireAuth middleware.
+func (m *Module) IAMReader() iamreader.Reader {
 	return m.service
 }
 

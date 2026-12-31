@@ -3,3 +3,20 @@
 //   sqlc v1.30.0
 
 package sqlcgen
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type AcademyRole struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	Code        string
+	Name        string
+	Description string
+	IsBuiltIn   bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
