@@ -112,6 +112,35 @@ export interface StudentView {
   joined_at: string;
 }
 
+export type SessionStatus = "scheduled" | "live" | "completed" | "cancelled";
+export type AttendanceStatus = "scheduled" | "present" | "absent" | "excused" | "cancelled";
+
+export interface SessionView {
+  id: string;
+  academy_id: string;
+  class_group_id: string;
+  teacher_id: string;
+  starts_at: string;
+  ends_at: string;
+  starts_at_local: string;
+  ends_at_local: string;
+  timezone: string;
+  status: SessionStatus;
+  meeting_url?: string;
+}
+
+export interface AttendanceView {
+  student_id: string;
+  status: AttendanceStatus;
+  notes?: string;
+  marked_by?: string;
+  marked_at?: string;
+}
+
+export interface SessionDetailView extends SessionView {
+  attendance: AttendanceView[];
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -406,6 +435,73 @@ export const api = {
 
   listStudents: (slug?: string | null) =>
     apiFetch<{ students: StudentView[] }>("/academy/students", {
+      academySlug: slug,
+    }),
+
+  listSessions: (slug?: string | null) =>
+    apiFetch<{ sessions: SessionView[] }>("/academy/teaching/sessions", {
+      academySlug: slug,
+    }),
+
+  getSession: (sessionId: string, slug?: string | null) =>
+    apiFetch<SessionDetailView>(
+      `/academy/teaching/sessions/${encodeURIComponent(sessionId)}`,
+      { academySlug: slug }
+    ),
+
+  scheduleSession: (
+    input: {
+      class_group_id: string;
+      starts_at: string;
+      ends_at: string;
+      meeting_url?: string;
+      idempotency_key?: string;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<SessionDetailView>("/academy/teaching/sessions", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  startSession: (sessionId: string, slug?: string | null) =>
+    apiFetch<SessionView>(
+      `/academy/teaching/sessions/${encodeURIComponent(sessionId)}/start`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  completeSession: (sessionId: string, slug?: string | null) =>
+    apiFetch<SessionView>(
+      `/academy/teaching/sessions/${encodeURIComponent(sessionId)}/complete`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  cancelSession: (sessionId: string, slug?: string | null) =>
+    apiFetch<SessionView>(
+      `/academy/teaching/sessions/${encodeURIComponent(sessionId)}/cancel`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  markAttendance: (
+    sessionId: string,
+    studentId: string,
+    input: { status: "scheduled" | "present" | "absent" | "excused"; notes?: string },
+    slug?: string | null
+  ) =>
+    apiFetch<SessionDetailView>(
+      `/academy/teaching/sessions/${encodeURIComponent(sessionId)}/attendance/${encodeURIComponent(studentId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+        academySlug: slug,
+      }
+    ),
+
+  updateTimezone: (timezone: string, slug?: string | null) =>
+    apiFetch<{ timezone: string }>("/academy/teaching/timezone", {
+      method: "PATCH",
+      body: JSON.stringify({ timezone }),
       academySlug: slug,
     }),
 };
