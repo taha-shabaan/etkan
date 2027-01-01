@@ -77,6 +77,15 @@ type AttendanceRecord struct {
 	MarkedAt  *time.Time
 }
 
+// ValidateSessionWindow enforces endsAt > startsAt and duration <= MaxSessionDuration.
+func ValidateSessionWindow(startsAt, endsAt time.Time) error {
+	dur := endsAt.UTC().Sub(startsAt.UTC())
+	if dur <= 0 || dur > MaxSessionDuration {
+		return ErrInvalidSessionWindow
+	}
+	return nil
+}
+
 // NewSession constructs a UTC-normalized Session with validated time window.
 func NewSession(
 	academyID, classGroupID, teacherID uuid.UUID,
@@ -86,9 +95,8 @@ func NewSession(
 ) (*Session, error) {
 	sUTC := startsAt.UTC()
 	eUTC := endsAt.UTC()
-	dur := eUTC.Sub(sUTC)
-	if dur <= 0 || dur > MaxSessionDuration {
-		return nil, ErrInvalidSessionWindow
+	if err := ValidateSessionWindow(sUTC, eUTC); err != nil {
+		return nil, err
 	}
 	if academyID == uuid.Nil || classGroupID == uuid.Nil || teacherID == uuid.Nil {
 		return nil, ErrInvalidSessionWindow

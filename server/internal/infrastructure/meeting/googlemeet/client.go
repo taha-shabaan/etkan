@@ -39,6 +39,10 @@ func (c *Client) Name() meeting.Provider {
 	return meeting.ProviderGoogleMeet
 }
 
+func (c *Client) Configured() bool {
+	return c.clientID != "" && c.clientSecret != ""
+}
+
 func (c *Client) AuthURL(state, redirectURI string) string {
 	if c.clientID == "" || c.clientSecret == "" {
 		return ""
@@ -90,7 +94,7 @@ func (c *Client) postToken(ctx context.Context, form url.Values) (meeting.TokenS
 	if err != nil {
 		return meeting.TokenSet{}, fmt.Errorf("%w: %v", meeting.ErrProviderUnavailable, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return meeting.TokenSet{}, fmt.Errorf("%w: google token status %d", meeting.ErrProviderUnavailable, resp.StatusCode)
 	}
@@ -151,7 +155,10 @@ func (c *Client) CreateMeeting(ctx context.Context, input meeting.CreateMeetingI
 	if err != nil {
 		return meeting.MeetingResult{}, fmt.Errorf("%w: %v", meeting.ErrProviderUnavailable, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return meeting.MeetingResult{}, meeting.ErrTokenExpired
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return meeting.MeetingResult{}, fmt.Errorf("%w: google event status %d", meeting.ErrProviderUnavailable, resp.StatusCode)
 	}

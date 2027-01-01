@@ -61,6 +61,18 @@ export function MeetingConnectionsCard({ slug }: { slug: string | null }) {
     },
   });
 
+  if (connsQuery.isLoading) {
+    return (
+      <div
+        data-testid="meeting-connections-card"
+        className="mt-5 rounded-xl border border-neutral-200/80 bg-[#FAFAFA] p-3 text-[11px] text-neutral-500"
+      >
+        <p className="font-semibold text-neutral-700">ربط حسابات البث (OAuth)</p>
+        <p className="mt-1.5 text-[10px]">جارٍ التحقق من حالة الربط...</p>
+      </div>
+    );
+  }
+
   if (connsQuery.isError) {
     return (
       <div

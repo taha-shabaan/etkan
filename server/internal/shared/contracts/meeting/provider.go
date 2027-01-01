@@ -17,6 +17,7 @@ const (
 var (
 	ErrProviderNotConfigured = errors.New("meeting provider is not configured")
 	ErrProviderUnavailable   = errors.New("meeting provider request failed")
+	ErrTokenExpired          = errors.New("meeting provider access token expired")
 )
 
 func ParseProvider(raw string) (Provider, bool) {
@@ -54,6 +55,7 @@ type MeetingResult struct {
 // Implementations live under internal/infrastructure/meeting/* and internal/platform/testkit/.
 type MeetingProvider interface {
 	Name() Provider
+	Configured() bool
 	AuthURL(state, redirectURI string) string
 	ExchangeCode(ctx context.Context, code, redirectURI string) (TokenSet, error)
 	RefreshToken(ctx context.Context, refreshToken string) (TokenSet, error)

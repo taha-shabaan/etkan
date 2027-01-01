@@ -400,3 +400,221 @@ func TestMeetingProvidersOAuthAutoLinkAndFallback(t *testing.T) {
 		t.Fatalf("expected central callback on tenant subdomain -> 400, got %d", subCB.StatusCode)
 	}
 }
+
+func TestMeetingProvidersEdgeCases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	testDB := testkit.OpenTestDB(t)
+	pool := &database.Pool{Pool: testDB.Pool}
+	clk := testkit.NewFakeClock(time.Date(2027, 2, 1, 9, 0, 0, 0, time.UTC))
+
+	zoomFake := testkit.NewFakeMeetingProvider(meeting.ProviderZoom)
+	meetFake := testkit.NewFakeMeetingProvider(meeting.ProviderGoogleMeet)
+
+	application, err := etkanapp.New(
+		etkanapp.Options{
+			BaseDomain:           "etkan.com",
+			CORSOrigins:          []string{"*"},
+			OAuthCallbackBaseURL: "https://api.etkan.com",
+			OAuthStateSecret:     "edge-state-secret",
+			OAuthTokenEncryptKey: "edge-token-key",
+			OAuthFrontendScheme:  "https",
+		},
+		etkanapp.ExternalPorts{
+			DB:      pool,
+			Clock:   clk,
+			Email:   testkit.NewEmailSpy(),
+			Storage: testkit.NewStorageSpy(),
+			MeetingProviders: map[meeting.Provider]meeting.MeetingProvider{
+				meeting.ProviderZoom:       zoomFake,
+				meeting.ProviderGoogleMeet: meetFake,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("bootstrap app: %v", err)
+	}
+	srv := httptest.NewServer(application.Router)
+	t.Cleanup(srv.Close)
+
+	client := &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	doReq := func(host, method, path, token, body string) *http.Response {
+		t.Helper()
+		req, reqErr := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if reqErr != nil {
+			t.Fatalf("new request: %v", reqErr)
+		}
+		req.Host = host
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			t.Fatalf("%s %s: %v", method, path, doErr)
+		}
+		return resp
+	}
+
+	reg := doReq("etkan.com", http.MethodPost, "/api/v1/academies", "", `{"name":"Edge Mtg","slug":"edge-mtg"}`)
+	var ac academycontracts.AcademyView
+	if err := json.NewDecoder(reg.Body).Decode(&ac); err != nil {
+		t.Fatalf("decode academy: %v", err)
+	}
+	reg.Body.Close()
+	acID := uuid.MustParse(ac.ID)
+	host := "edge-mtg.etkan.com"
+
+	seed := func(email, role string) (uuid.UUID, string) {
+		t.Helper()
+		uid := uuid.New()
+		if _, err := pool.Exec(t.Context(), `INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1,$2,'h','U','T','active')`, uid, email); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+		if _, err := pool.Exec(t.Context(), `INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1,$2,'active')`, acID, uid); err != nil {
+			t.Fatalf("insert membership: %v", err)
+		}
+		if err := application.Academy.AssignRoleByCode(t.Context(), acID, uid, role); err != nil {
+			t.Fatalf("assign role: %v", err)
+		}
+		tok, err := application.TokenManager.IssueAccessToken(security.AccessTokenParams{UserID: uid, TenantID: acID, UserType: "tenant_user"})
+		if err != nil {
+			t.Fatalf("issue token: %v", err)
+		}
+		return uid, tok
+	}
+
+	_, ownerTok := seed("owner@edge-mtg.etkan.com", "owner")
+	teacherID, teacherTok := seed("t@edge-mtg.etkan.com", "teacher")
+
+	cgResp := doReq(host, http.MethodPost, "/api/v1/academy/class-groups", ownerTok, `{"name":"Edge Group","subject_code":"quran","teacher_id":"`+teacherID.String()+`","max_students":3}`)
+	var cg academyapp.ClassGroupView
+	if err := json.NewDecoder(cgResp.Body).Decode(&cg); err != nil {
+		t.Fatalf("decode group: %v", err)
+	}
+	cgResp.Body.Close()
+
+	connect := func(provider, code string) {
+		t.Helper()
+		r := doReq(host, http.MethodPost, "/api/v1/academy/teaching/integrations/meetings/"+provider+"/connect", teacherTok, "")
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("connect %s: got %d", provider, r.StatusCode)
+		}
+		var cv teachingapp.MeetingConnectView
+		if err := json.NewDecoder(r.Body).Decode(&cv); err != nil {
+			t.Fatalf("decode connect: %v", err)
+		}
+		r.Body.Close()
+		u, err := url.Parse(cv.AuthURL)
+		if err != nil {
+			t.Fatalf("parse auth_url: %v", err)
+		}
+		cb := doReq("api.etkan.com", http.MethodGet, "/api/v1/oauth/meetings/"+provider+"/callback?code="+code+"&state="+url.QueryEscape(u.Query().Get("state")), "", "")
+		cb.Body.Close()
+		if cb.StatusCode != http.StatusFound {
+			t.Fatalf("callback %s: got %d", provider, cb.StatusCode)
+		}
+	}
+
+	// 1. Unknown provider returns 400 across connect, disconnect, callback, and schedule; unauthenticated returns 401.
+	unauth := doReq(host, http.MethodGet, "/api/v1/academy/teaching/integrations/meetings", "", "")
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected unauthenticated list -> 401, got %d", unauth.StatusCode)
+	}
+	for _, tc := range []struct{ m, p, b string }{
+		{http.MethodPost, "/api/v1/academy/teaching/integrations/meetings/teams/connect", ""},
+		{http.MethodDelete, "/api/v1/academy/teaching/integrations/meetings/teams", ""},
+		{http.MethodPost, "/api/v1/academy/teaching/sessions", `{"class_group_id":"` + cg.ID + `","starts_at":"2027-02-02T15:00:00Z","ends_at":"2027-02-02T16:00:00Z","meeting_provider":"teams"}`},
+	} {
+		r := doReq(host, tc.m, tc.p, teacherTok, tc.b)
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected unknown provider %s %s -> 400, got %d", tc.m, tc.p, r.StatusCode)
+		}
+	}
+
+	// 2. Callback with missing code redirects to meeting_error=missing_code and consumes nonce (replay -> 400).
+	mcStart := doReq(host, http.MethodPost, "/api/v1/academy/teaching/integrations/meetings/zoom/connect", teacherTok, "")
+	var mcView teachingapp.MeetingConnectView
+	if err := json.NewDecoder(mcStart.Body).Decode(&mcView); err != nil {
+		t.Fatalf("decode mcView: %v", err)
+	}
+	mcStart.Body.Close()
+	mcURL, _ := url.Parse(mcView.AuthURL)
+	mcState := mcURL.Query().Get("state")
+	mcCB := doReq("api.etkan.com", http.MethodGet, "/api/v1/oauth/meetings/zoom/callback?state="+url.QueryEscape(mcState), "", "")
+	mcCB.Body.Close()
+	if mcCB.StatusCode != http.StatusFound || !strings.Contains(mcCB.Header.Get("Location"), "meeting_error=missing_code") {
+		t.Fatalf("expected missing_code redirect, got %d %q", mcCB.StatusCode, mcCB.Header.Get("Location"))
+	}
+	mcReplay := doReq("api.etkan.com", http.MethodGet, "/api/v1/oauth/meetings/zoom/callback?code=late&state="+url.QueryEscape(mcState), "", "")
+	mcReplay.Body.Close()
+	if mcReplay.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected replay after missing_code -> 400, got %d", mcReplay.StatusCode)
+	}
+
+	// 3. Connect BOTH Zoom (no ExpiresAt) and Google Meet.
+	zoomFake.SetTokenFunc(func(code string) meeting.TokenSet {
+		return meeting.TokenSet{
+			AccessToken:  "zoom-no-exp-" + code,
+			RefreshToken: "zoom-refresh-" + code,
+			AccountEmail: "t@zoom.example",
+		}
+	})
+	connect("zoom", "z1")
+	connect("google_meet", "m1")
+
+	// 4. Invalid session window MUST fail 400 BEFORE calling CreateMeeting (zero orphaned external meetings!).
+	badWin := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherTok, `{"class_group_id":"`+cg.ID+`","starts_at":"2027-02-02T16:00:00Z","ends_at":"2027-02-02T15:00:00Z"}`)
+	badWin.Body.Close()
+	if badWin.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected invalid window -> 400, got %d", badWin.StatusCode)
+	}
+	if len(zoomFake.Calls()) != 0 {
+		t.Fatalf("expected 0 Zoom CreateMeeting calls on invalid window, got %d", len(zoomFake.Calls()))
+	}
+
+	// 5. Explicit meeting_provider=manual with empty URL skips external provider completely.
+	manEmpty := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherTok, `{"class_group_id":"`+cg.ID+`","starts_at":"2027-02-02T15:00:00Z","ends_at":"2027-02-02T16:00:00Z","meeting_provider":"manual"}`)
+	manEmpty.Body.Close()
+	if manEmpty.StatusCode != http.StatusCreated || len(zoomFake.Calls()) != 0 {
+		t.Fatalf("expected manual empty session without Zoom call, status=%d calls=%d", manEmpty.StatusCode, len(zoomFake.Calls()))
+	}
+
+	// 6. Reactive refresh on meeting.ErrTokenExpired (even when ExpiresAt is nil): refreshes once and succeeds 201!
+	zoomFake.FailNextCreate(meeting.ErrTokenExpired)
+	reactive := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherTok, `{"class_group_id":"`+cg.ID+`","starts_at":"2027-02-03T15:00:00Z","ends_at":"2027-02-03T16:00:00Z"}`)
+	var reactiveSess teachingapp.SessionDetailView
+	if err := json.NewDecoder(reactive.Body).Decode(&reactiveSess); err != nil {
+		t.Fatalf("decode reactive session: %v", err)
+	}
+	reactive.Body.Close()
+	if reactive.StatusCode != http.StatusCreated || reactiveSess.MeetingProvider != "zoom" || len(zoomFake.Refreshes()) != 1 {
+		t.Fatalf("expected reactive refresh + 201 zoom, got status=%d prov=%q refreshes=%d", reactive.StatusCode, reactiveSess.MeetingProvider, len(zoomFake.Refreshes()))
+	}
+
+	// 7. Auto mode falls through to connected Google Meet when Zoom is disabled/unconfigured on the server.
+	zoomFake.SetConfigured(false)
+	autoFallback := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherTok, `{"class_group_id":"`+cg.ID+`","starts_at":"2027-02-04T15:00:00Z","ends_at":"2027-02-04T16:00:00Z"}`)
+	var autoSess teachingapp.SessionDetailView
+	if err := json.NewDecoder(autoFallback.Body).Decode(&autoSess); err != nil {
+		t.Fatalf("decode auto fallback session: %v", err)
+	}
+	autoFallback.Body.Close()
+	if autoFallback.StatusCode != http.StatusCreated || autoSess.MeetingProvider != "google_meet" {
+		t.Fatalf("expected auto fallthrough to google_meet when zoom disabled, got status=%d prov=%q", autoFallback.StatusCode, autoSess.MeetingProvider)
+	}
+
+	// Explicit zoom when disabled returns 503 Service Unavailable (not 409/502).
+	explicitDisabled := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherTok, `{"class_group_id":"`+cg.ID+`","starts_at":"2027-02-05T15:00:00Z","ends_at":"2027-02-05T16:00:00Z","meeting_provider":"zoom"}`)
+	explicitDisabled.Body.Close()
+	if explicitDisabled.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected explicit disabled zoom -> 503, got %d", explicitDisabled.StatusCode)
+	}
+}

@@ -142,6 +142,9 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 	}
 
 	idem := strings.TrimSpace(input.IdempotencyKey)
+	if err := domain.ValidateSessionWindow(input.StartsAt, input.EndsAt); err != nil {
+		return SessionDetailView{}, err
+	}
 	if _, err := domain.ValidateMeetingURL(input.MeetingURL); err != nil {
 		return SessionDetailView{}, err
 	}

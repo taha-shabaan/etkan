@@ -14,6 +14,7 @@ import (
 type FakeMeetingProvider struct {
 	mu           sync.Mutex
 	provider     meeting.Provider
+	unconfigured bool
 	seq          int
 	failExchange error
 	failRefresh  error
@@ -29,6 +30,18 @@ func NewFakeMeetingProvider(provider meeting.Provider) *FakeMeetingProvider {
 
 func (f *FakeMeetingProvider) Name() meeting.Provider {
 	return f.provider
+}
+
+func (f *FakeMeetingProvider) Configured() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.unconfigured
+}
+
+func (f *FakeMeetingProvider) SetConfigured(enabled bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unconfigured = !enabled
 }
 
 func (f *FakeMeetingProvider) AuthURL(state, redirectURI string) string {

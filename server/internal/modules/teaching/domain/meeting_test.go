@@ -61,3 +61,19 @@ func TestNewSession_RejectsUnsafeMeetingURL(t *testing.T) {
 		t.Fatalf("expected ErrInvalidMeetingURL, got %v", err)
 	}
 }
+
+func TestValidateSessionWindow_Boundaries(t *testing.T) {
+	base := time.Date(2027, 1, 15, 15, 0, 0, 0, time.UTC)
+	if err := domain.ValidateSessionWindow(base, base); !errors.Is(err, domain.ErrInvalidSessionWindow) {
+		t.Fatalf("expected zero window rejected, got %v", err)
+	}
+	if err := domain.ValidateSessionWindow(base, base.Add(-time.Second)); !errors.Is(err, domain.ErrInvalidSessionWindow) {
+		t.Fatalf("expected negative window rejected, got %v", err)
+	}
+	if err := domain.ValidateSessionWindow(base, base.Add(8*time.Hour)); err != nil {
+		t.Fatalf("expected exact 8h window allowed, got %v", err)
+	}
+	if err := domain.ValidateSessionWindow(base, base.Add(8*time.Hour+time.Nanosecond)); !errors.Is(err, domain.ErrInvalidSessionWindow) {
+		t.Fatalf("expected 8h+1ns rejected, got %v", err)
+	}
+}

@@ -76,4 +76,9 @@ func TestStateCodec_SignVerifyExpiryAndTampering(t *testing.T) {
 	if _, err := codec.Verify(parts[0]+"x."+parts[1], now); !errors.Is(err, oauthstate.ErrInvalidState) {
 		t.Fatalf("expected ErrInvalidState on tampered payload, got %v", err)
 	}
+	for _, bad := range []string{"", "nodot", "a.b.c", ".sig", "payload."} {
+		if _, err := codec.Verify(bad, now); !errors.Is(err, oauthstate.ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for %q, got %v", bad, err)
+		}
+	}
 }

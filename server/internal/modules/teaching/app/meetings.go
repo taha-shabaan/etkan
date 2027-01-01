@@ -135,10 +135,26 @@ func (s *Service) ListMeetingConnections(ctx context.Context, academyID uuid.UUI
 
 func (s *Service) isProviderConfigured(p meeting.Provider) bool {
 	client, ok := s.meetings.Providers[p]
-	if !ok || client == nil {
-		return false
+	return ok && client != nil && client.Configured()
+}
+
+func (s *Service) encryptTokenSet(tokenSet meeting.TokenSet, fallbackRefreshEnc string) (accessEnc, refreshEnc string, expiresAt *time.Time, err error) {
+	accessEnc, err = s.meetings.Cipher.Encrypt(tokenSet.AccessToken)
+	if err != nil {
+		return "", "", nil, err
 	}
-	return client.AuthURL("probe", s.centralCallbackURI(p)) != ""
+	refreshEnc = fallbackRefreshEnc
+	if tokenSet.RefreshToken != "" {
+		refreshEnc, err = s.meetings.Cipher.Encrypt(tokenSet.RefreshToken)
+		if err != nil {
+			return "", "", nil, err
+		}
+	}
+	if !tokenSet.ExpiresAt.IsZero() {
+		exp := tokenSet.ExpiresAt.UTC()
+		expiresAt = &exp
+	}
+	return accessEnc, refreshEnc, expiresAt, nil
 }
 
 func (s *Service) StartMeetingOAuth(ctx context.Context, academyID uuid.UUID, caller CallerScope, rawProvider string) (MeetingConnectView, error) {
@@ -155,7 +171,7 @@ func (s *Service) StartMeetingOAuth(ctx context.Context, academyID uuid.UUID, ca
 	}
 
 	redirectURI := s.centralCallbackURI(provider)
-	if client.AuthURL("probe", redirectURI) == "" {
+	if !client.Configured() {
 		return MeetingConnectView{}, domain.ErrMeetingProviderDisabled
 	}
 
@@ -265,21 +281,9 @@ func (s *Service) HandleMeetingCallback(ctx context.Context, rawProvider, code, 
 		}, nil
 	}
 
-	accessEnc, err := s.meetings.Cipher.Encrypt(tokenSet.AccessToken)
+	accessEnc, refreshEnc, expiresAt, err := s.encryptTokenSet(tokenSet, "")
 	if err != nil {
 		return MeetingCallbackResult{}, err
-	}
-	refreshEnc := ""
-	if tokenSet.RefreshToken != "" {
-		refreshEnc, err = s.meetings.Cipher.Encrypt(tokenSet.RefreshToken)
-		if err != nil {
-			return MeetingCallbackResult{}, err
-		}
-	}
-	var expiresAt *time.Time
-	if !tokenSet.ExpiresAt.IsZero() {
-		exp := tokenSet.ExpiresAt.UTC()
-		expiresAt = &exp
 	}
 
 	if err := s.withinTx(scopedCtx, func(txCtx context.Context) error {
@@ -371,6 +375,9 @@ func (s *Service) resolveMeetingForSession(
 			return listErr
 		}
 		for _, pref := range []meeting.Provider{meeting.ProviderZoom, meeting.ProviderGoogleMeet} {
+			if !s.isProviderConfigured(pref) {
+				continue
+			}
 			for i := range conns {
 				if conns[i].Provider == string(pref) {
 					c := conns[i]
@@ -413,42 +420,37 @@ func (s *Service) resolveMeetingForSession(
 	}
 
 	now := s.clock.Now().UTC()
-	if conn.ExpiresAt != nil && !now.Before(conn.ExpiresAt.Add(-time.Minute)) && refreshToken != "" {
+	doRefresh := func() error {
+		if refreshToken == "" {
+			return domain.ErrMeetingProviderFailed
+		}
 		refreshed, refErr := client.RefreshToken(ctx, refreshToken)
 		if refErr != nil {
 			if errors.Is(refErr, meeting.ErrProviderNotConfigured) {
-				return "", "", "", domain.ErrMeetingProviderDisabled
+				return domain.ErrMeetingProviderDisabled
 			}
-			return "", "", "", domain.ErrMeetingProviderFailed
+			return domain.ErrMeetingProviderFailed
 		}
 		accessToken = refreshed.AccessToken
 		if refreshed.RefreshToken != "" {
 			refreshToken = refreshed.RefreshToken
 		}
-		encA, encErr := s.meetings.Cipher.Encrypt(accessToken)
+		encA, encR, newExp, encErr := s.encryptTokenSet(refreshed, conn.RefreshTokenEnc)
 		if encErr != nil {
-			return "", "", "", encErr
-		}
-		encR := conn.RefreshTokenEnc
-		if refreshToken != "" {
-			encR, encErr = s.meetings.Cipher.Encrypt(refreshToken)
-			if encErr != nil {
-				return "", "", "", encErr
-			}
-		}
-		var newExp *time.Time
-		if !refreshed.ExpiresAt.IsZero() {
-			exp := refreshed.ExpiresAt.UTC()
-			newExp = &exp
+			return encErr
 		}
 		updatedConn := *conn
 		updatedConn.AccessTokenEnc = encA
 		updatedConn.RefreshTokenEnc = encR
 		updatedConn.ExpiresAt = newExp
 		updatedConn.UpdatedAt = now
-		if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		return s.withinTx(ctx, func(txCtx context.Context) error {
 			return s.meetings.Repo.UpsertMeetingConnection(txCtx, updatedConn)
-		}); err != nil {
+		})
+	}
+
+	if conn.ExpiresAt != nil && !now.Before(conn.ExpiresAt.Add(-time.Minute)) && refreshToken != "" {
+		if err := doRefresh(); err != nil {
 			return "", "", "", err
 		}
 	}
@@ -467,16 +469,26 @@ func (s *Service) resolveMeetingForSession(
 		return "", "", "", err
 	}
 
-	result, err := client.CreateMeeting(ctx, meeting.CreateMeetingInput{
-		Topic:    topic,
-		StartsAt: startsAt.UTC(),
-		EndsAt:   endsAt.UTC(),
-		Timezone: tz,
-		Token: meeting.TokenSet{
-			AccessToken:  accessToken,
-			RefreshToken: refreshToken,
-		},
-	})
+	createInput := func() meeting.CreateMeetingInput {
+		return meeting.CreateMeetingInput{
+			Topic:    topic,
+			StartsAt: startsAt.UTC(),
+			EndsAt:   endsAt.UTC(),
+			Timezone: tz,
+			Token: meeting.TokenSet{
+				AccessToken:  accessToken,
+				RefreshToken: refreshToken,
+			},
+		}
+	}
+
+	result, err := client.CreateMeeting(ctx, createInput())
+	if errors.Is(err, meeting.ErrTokenExpired) && refreshToken != "" {
+		if refErr := doRefresh(); refErr != nil {
+			return "", "", "", refErr
+		}
+		result, err = client.CreateMeeting(ctx, createInput())
+	}
 	if err != nil {
 		if errors.Is(err, meeting.ErrProviderNotConfigured) {
 			return "", "", "", domain.ErrMeetingProviderDisabled

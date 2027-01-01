@@ -19,6 +19,10 @@ func (c *Client) Name() meeting.Provider {
 	return c.provider
 }
 
+func (c *Client) Configured() bool {
+	return false
+}
+
 func (c *Client) AuthURL(_, _ string) string {
 	return ""
 }
