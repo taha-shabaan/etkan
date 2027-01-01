@@ -103,6 +103,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer application.Close()
 
 	// Run in-process Transactional Outbox dispatcher loop until shutdown.
 	go application.Dispatcher.Run(runCtx, 500*time.Millisecond, 50)

@@ -64,6 +64,12 @@ JOIN users u ON u.id = gc.child_user_id
 WHERE gc.org_id = $1 AND gc.guardian_user_id = $2
 ORDER BY u.created_at ASC;
 
+-- name: ListChildGuardianIDs :many
+SELECT guardian_user_id
+FROM identity_guardian_children
+WHERE org_id = $1 AND child_user_id = $2
+ORDER BY created_at ASC;
+
 -- name: UpdateAccountProfile :execrows
 UPDATE users
 SET first_name = $2,

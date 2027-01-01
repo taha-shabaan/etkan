@@ -203,6 +203,7 @@ type Repository interface {
 	LinkGuardianChild(ctx context.Context, academyID, guardianID, childID uuid.UUID, relationship string) error
 	IsGuardianOf(ctx context.Context, academyID, guardianID, childID uuid.UUID) (bool, error)
 	ListGuardianChildren(ctx context.Context, academyID, guardianID uuid.UUID) ([]*User, error)
+	ListChildGuardianIDs(ctx context.Context, academyID, childID uuid.UUID) ([]uuid.UUID, error)
 	UpdateAccountProfile(ctx context.Context, userID uuid.UUID, firstName, lastName string, now time.Time) error
 	CreateAuthSession(ctx context.Context, s *AuthSession) error
 	GetAuthSessionByRefreshHash(ctx context.Context, academyID uuid.UUID, refreshHash string) (*AuthSession, error)
