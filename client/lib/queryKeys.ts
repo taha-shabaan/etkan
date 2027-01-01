@@ -1,0 +1,14 @@
+export const queryKeys = {
+  academyCurrent: (slug: string | null) => ["academy", "current", slug ?? "default"] as const,
+  me: (slug: string | null) => ["identity", "me", slug ?? "default"] as const,
+  rbacRoles: (slug: string | null) => ["rbac", "roles", slug ?? "default"] as const,
+  rbacMembers: (slug: string | null) => ["rbac", "members", slug ?? "default"] as const,
+  teachers: (slug: string | null) => ["roster", "teachers", slug ?? "default"] as const,
+  classGroups: (slug: string | null, teacherId?: string) =>
+    ["roster", "classGroups", slug ?? "default", teacherId ?? "all"] as const,
+  reassignments: (slug: string | null, groupId: string) =>
+    ["roster", "reassignments", slug ?? "default", groupId] as const,
+  students: (slug: string | null) => ["roster", "students", slug ?? "default"] as const,
+  guardianChildren: (slug: string | null) =>
+    ["identity", "guardian", "children", slug ?? "default"] as const,
+};

@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { useSession } from "@/components/auth/useSession";
+import { LiveTeachersPanel } from "./LiveTeachersPanel";
 import type { ArProtoActions, EtkanArState, SubjectKey } from "./mock-data-ar";
 import { IconCheck, IconMic, IconPlus, IconSearch, IconVideo } from "./icons";
 
@@ -217,8 +220,27 @@ export function TeachersSection({
   state: EtkanArState;
   actions: ArProtoActions;
 }) {
+  const session = useSession();
+
+  if (session.isAuthenticated) {
+    return (
+      <LiveTeachersPanel
+        slug={session.slug}
+        canManageTeachers={session.hasPermission("teachers.manage")}
+        canManageGroups={session.hasPermission("groups.manage")}
+        canInviteStudents={session.hasPermission("students.invite")}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/80 bg-white px-4 py-2.5 text-xs text-neutral-600">
+        <span>وضع المعاينة المحلية — سجّل الدخول لإدارة المدرسين والدعوات وإعادة تعيين الحلقات فعليًا.</span>
+        <Link href="/login" className="font-medium text-emerald-700 hover:underline">
+          تسجيل الدخول ←
+        </Link>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-neutral-900">

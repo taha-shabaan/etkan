@@ -1,6 +1,16 @@
-// THROWAWAY UI PROTOTYPE — Student & Child Profile Portal (Variant A style + 3 Playable Mini-Games)
+import { Suspense } from "react";
 import { StudentPortal } from "./_prototype/StudentPortal";
 
 export default function StudentPage() {
-  return <StudentPortal />;
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[#FAFAFA] text-sm text-neutral-500">
+          جارٍ التحميل...
+        </div>
+      }
+    >
+      <StudentPortal />
+    </Suspense>
+  );
 }
