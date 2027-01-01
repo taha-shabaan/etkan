@@ -48,6 +48,43 @@ func (q *Queries) EnsureMembership(ctx context.Context, arg EnsureMembershipPara
 	return err
 }
 
+const getAuthSessionByRefreshHash = `-- name: GetAuthSessionByRefreshHash :one
+SELECT id, org_id, user_id, refresh_hash, expires_at, revoked_at, created_at
+FROM auth_sessions
+WHERE org_id = $1 AND refresh_hash = $2
+FOR UPDATE
+`
+
+type GetAuthSessionByRefreshHashParams struct {
+	OrgID       uuid.UUID
+	RefreshHash string
+}
+
+type GetAuthSessionByRefreshHashRow struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	UserID      uuid.UUID
+	RefreshHash string
+	ExpiresAt   time.Time
+	RevokedAt   *time.Time
+	CreatedAt   time.Time
+}
+
+func (q *Queries) GetAuthSessionByRefreshHash(ctx context.Context, arg GetAuthSessionByRefreshHashParams) (GetAuthSessionByRefreshHashRow, error) {
+	row := q.db.QueryRow(ctx, getAuthSessionByRefreshHash, arg.OrgID, arg.RefreshHash)
+	var i GetAuthSessionByRefreshHashRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.UserID,
+		&i.RefreshHash,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getChildByUsername = `-- name: GetChildByUsername :one
 SELECT id, email, password_hash, first_name, last_name, status, is_child, child_org_id, username, pin_hash, primary_guardian_id, created_at, updated_at
 FROM users
@@ -280,6 +317,32 @@ func (q *Queries) InsertAdultUser(ctx context.Context, arg InsertAdultUserParams
 	return err
 }
 
+const insertAuthSession = `-- name: InsertAuthSession :exec
+INSERT INTO auth_sessions (id, org_id, user_id, refresh_hash, expires_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertAuthSessionParams struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	UserID      uuid.UUID
+	RefreshHash string
+	ExpiresAt   time.Time
+	CreatedAt   time.Time
+}
+
+func (q *Queries) InsertAuthSession(ctx context.Context, arg InsertAuthSessionParams) error {
+	_, err := q.db.Exec(ctx, insertAuthSession,
+		arg.ID,
+		arg.OrgID,
+		arg.UserID,
+		arg.RefreshHash,
+		arg.ExpiresAt,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const insertChildProfile = `-- name: InsertChildProfile :exec
 INSERT INTO users (id, email, password_hash, first_name, last_name, status, is_child, child_org_id, username, pin_hash, primary_guardian_id, created_at, updated_at)
 VALUES ($1, NULL, NULL, $2, $3, $4, true, $5, $6, $7, $8, $9, $10)
@@ -432,6 +495,27 @@ func (q *Queries) ListGuardianChildren(ctx context.Context, arg ListGuardianChil
 		return nil, err
 	}
 	return items, nil
+}
+
+const revokeAuthSessionByRefreshHash = `-- name: RevokeAuthSessionByRefreshHash :execrows
+UPDATE auth_sessions
+SET revoked_at = $3,
+    last_used_at = $3
+WHERE org_id = $1 AND refresh_hash = $2 AND revoked_at IS NULL
+`
+
+type RevokeAuthSessionByRefreshHashParams struct {
+	OrgID       uuid.UUID
+	RefreshHash string
+	RevokedAt   *time.Time
+}
+
+func (q *Queries) RevokeAuthSessionByRefreshHash(ctx context.Context, arg RevokeAuthSessionByRefreshHashParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeAuthSessionByRefreshHash, arg.OrgID, arg.RefreshHash, arg.RevokedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateAccountProfile = `-- name: UpdateAccountProfile :execrows

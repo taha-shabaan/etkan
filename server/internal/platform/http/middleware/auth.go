@@ -7,12 +7,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/etkan/server/internal/platform/http/cookies"
 	"github.com/etkan/server/internal/platform/http/responses"
 	"github.com/etkan/server/internal/shared/contracts/auth"
 	"github.com/etkan/server/internal/shared/contracts/iamreader"
 	"github.com/etkan/server/internal/shared/contracts/security"
 	"github.com/etkan/server/internal/shared/i18n"
 	kTenant "github.com/etkan/server/internal/shared/kernel/tenant"
+)
+
+const (
+	AccessTokenCookieName  = "etkan_access_token"
+	RefreshTokenCookieName = "etkan_refresh_token"
 )
 
 func RequireAuth(
@@ -115,14 +121,16 @@ func RequireAuth(
 
 func extractBearerToken(c *gin.Context) string {
 	h := c.GetHeader("Authorization")
-	if h == "" {
-		return ""
+	if h != "" {
+		parts := strings.SplitN(h, " ", 2)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			if tok := strings.TrimSpace(parts[1]); tok != "" {
+				return tok
+			}
+		}
 	}
-
-	parts := strings.SplitN(h, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return ""
+	if tok, err := cookies.ReadRefreshToken(c.Request, AccessTokenCookieName); err == nil {
+		return tok
 	}
-
-	return strings.TrimSpace(parts[1])
+	return ""
 }

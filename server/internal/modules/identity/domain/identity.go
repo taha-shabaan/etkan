@@ -173,6 +173,21 @@ func (inv *Invitation) Revoke(now time.Time) {
 	inv.RevokedAt = &ts
 }
 
+// AuthSession tracks an opaque refresh token hash inside an Academy for HttpOnly cookie rotation.
+type AuthSession struct {
+	ID          uuid.UUID
+	AcademyID   uuid.UUID
+	UserID      uuid.UUID
+	RefreshHash string
+	ExpiresAt   time.Time
+	RevokedAt   *time.Time
+	CreatedAt   time.Time
+}
+
+func (s *AuthSession) IsValid(now time.Time) bool {
+	return s != nil && s.RevokedAt == nil && now.UTC().Before(s.ExpiresAt)
+}
+
 // Repository is the persistence port owned by the Identity domain.
 type Repository interface {
 	CreateInvitation(ctx context.Context, inv *Invitation) error
@@ -189,4 +204,7 @@ type Repository interface {
 	IsGuardianOf(ctx context.Context, academyID, guardianID, childID uuid.UUID) (bool, error)
 	ListGuardianChildren(ctx context.Context, academyID, guardianID uuid.UUID) ([]*User, error)
 	UpdateAccountProfile(ctx context.Context, userID uuid.UUID, firstName, lastName string, now time.Time) error
+	CreateAuthSession(ctx context.Context, s *AuthSession) error
+	GetAuthSessionByRefreshHash(ctx context.Context, academyID uuid.UUID, refreshHash string) (*AuthSession, error)
+	RevokeAuthSessionByRefreshHash(ctx context.Context, academyID uuid.UUID, refreshHash string, now time.Time) error
 }

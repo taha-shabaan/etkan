@@ -1,6 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSession } from "@/components/auth/useSession";
+import { ApiError, api } from "@/lib/api";
+import { queryKeys } from "@/lib/queryKeys";
 import {
   protoStoreActions,
   useEtkanProtoStore,
@@ -22,8 +27,81 @@ import { MiniGamesPlayable } from "./MiniGamesPlayable";
 type StudentTab = "home" | "games" | "progress" | "chat" | "library";
 
 export function StudentPortal() {
+  const queryClient = useQueryClient();
+  const session = useSession();
   const store = useEtkanProtoStore();
   const [tab, setTab] = useState<StudentTab>("home");
+  const [showAddChild, setShowAddChild] = useState(false);
+  const [childFirst, setChildFirst] = useState("");
+  const [childLast, setChildLast] = useState("");
+  const [childUser, setChildUser] = useState("");
+  const [childPin, setChildPin] = useState("");
+  const [portalNotice, setPortalNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const isLiveGuardian =
+    session.isAuthenticated &&
+    session.me?.user_type !== "child_profile" &&
+    session.hasRole("guardian");
+
+  const childrenQuery = useQuery({
+    queryKey: queryKeys.guardianChildren(session.slug),
+    queryFn: () => api.listGuardianChildren(session.slug),
+    enabled: isLiveGuardian,
+  });
+
+  const switchChildMutation = useMutation({
+    mutationFn: (childId: string) => api.switchToChildProfile(childId, session.slug),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.me(session.slug) });
+      setPortalNotice({
+        kind: "ok",
+        text: `تم التبديل إلى ملف الطفل: ${res.user.first_name} ${res.user.last_name}`,
+      });
+    },
+    onError: (err) => {
+      setPortalNotice({
+        kind: "err",
+        text: err instanceof ApiError ? err.message : "تعذّر التبديل إلى ملف الطفل.",
+      });
+    },
+  });
+
+  const createChildMutation = useMutation({
+    mutationFn: () =>
+      api.createChildProfile(
+        {
+          first_name: childFirst.trim(),
+          last_name: childLast.trim(),
+          username: childUser.trim().toLowerCase(),
+          pin: childPin.trim(),
+          relationship: "parent",
+        },
+        session.slug
+      ),
+    onSuccess: (created) => {
+      setChildFirst("");
+      setChildLast("");
+      setChildUser("");
+      setChildPin("");
+      setShowAddChild(false);
+      setPortalNotice({
+        kind: "ok",
+        text: `تم إنشاء ملف الطفل "${created.first_name}" (@${created.username}) بنجاح.`,
+      });
+      queryClient.invalidateQueries({ queryKey: queryKeys.guardianChildren(session.slug) });
+    },
+    onError: (err) => {
+      setPortalNotice({
+        kind: "err",
+        text: err instanceof ApiError ? err.message : "تعذّر إنشاء ملف الطفل.",
+      });
+    },
+  });
+
+  const liveChildren = childrenQuery.data?.children ?? [];
+  const activeDisplayName = session.isAuthenticated && session.me
+    ? `${session.me.user.first_name} ${session.me.user.last_name}`
+    : null;
 
   const student =
     store.students.find((s) => s.id === store.activeStudentId) ?? store.students[0];
@@ -129,36 +207,176 @@ export function StudentPortal() {
               data-testid="student-active-name"
               className="text-xs font-medium text-neutral-900"
             >
-              {student.name}
+              {activeDisplayName ?? student.name}
             </p>
-            <p className="text-[11px] text-neutral-400">{student.ageLabel}</p>
-            {student.isChild && (
+            <p className="text-[11px] text-neutral-400">
+              {session.isAuthenticated
+                ? session.me?.user.is_child
+                  ? `ملف طفل · @${session.me.user.username ?? ""}`
+                  : session.me?.user.email ?? ""
+                : student.ageLabel}
+            </p>
+            {((session.isAuthenticated && session.me?.user.is_child) ||
+              (!session.isAuthenticated && student.isChild)) && (
               <p
                 data-testid="student-guardian-badge"
                 className="mt-0.5 text-[10px] text-emerald-700"
               >
-                ولي الأمر: {student.guardianName}
+                {session.isAuthenticated
+                  ? "مرتبط بحساب ولي الأمر"
+                  : `ولي الأمر: ${student.guardianName}`}
               </p>
             )}
           </div>
-          <select
-            data-testid="student-profile-switcher"
-            value={student.id}
-            onChange={(e) => protoStoreActions.setActiveStudent(e.target.value)}
-            className="w-full rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] text-neutral-600"
-          >
-            {store.students.map((s) => (
-              <option key={s.id} value={s.id}>
-                تبديل البروفايل: {s.name}
-              </option>
-            ))}
-          </select>
+          {isLiveGuardian ? (
+            <div className="space-y-1.5">
+              {liveChildren.length > 0 && (
+                <select
+                  data-testid="student-profile-switcher"
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) switchChildMutation.mutate(e.target.value);
+                  }}
+                  className="w-full rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] text-neutral-600"
+                >
+                  <option value="">التبديل لملف طفل...</option>
+                  {liveChildren.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.first_name} {ch.last_name} (@{ch.username})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAddChild((v) => !v)}
+                className="w-full rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100/70 cursor-pointer"
+              >
+                + إضافة ملف طفل
+              </button>
+            </div>
+          ) : !session.isAuthenticated ? (
+            <select
+              data-testid="student-profile-switcher"
+              value={student.id}
+              onChange={(e) => protoStoreActions.setActiveStudent(e.target.value)}
+              className="w-full rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] text-neutral-600"
+            >
+              {store.students.map((s) => (
+                <option key={s.id} value={s.id}>
+                  تبديل البروفايل: {s.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          {session.isAuthenticated && (
+            <button
+              type="button"
+              onClick={() => session.logout()}
+              className="w-full rounded-md border border-neutral-200 px-2 py-1 text-[11px] text-neutral-600 hover:bg-neutral-50 cursor-pointer"
+            >
+              تسجيل الخروج
+            </button>
+          )}
         </div>
       </aside>
 
       {/* Main Student Canvas */}
       <main className="flex-1 px-8 py-8 pb-28">
         <div className="mx-auto max-w-4xl space-y-6">
+          {!session.isAuthenticated && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200/80 bg-white px-4 py-2.5 text-xs text-neutral-600">
+              <span>وضع المعاينة المحلية</span>
+              <div className="flex items-center gap-3">
+                <Link href="/login" className="font-medium text-emerald-700 hover:underline">
+                  دخول ولي الأمر / الطالب
+                </Link>
+                <Link href="/child-login" className="font-medium text-emerald-700 hover:underline">
+                  دخول الطفل (PIN)
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {portalNotice && (
+            <div
+              className={`rounded-lg border px-4 py-2 text-xs ${
+                portalNotice.kind === "ok"
+                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                  : "border-red-200 bg-red-50 text-red-800"
+              }`}
+            >
+              {portalNotice.text}
+            </div>
+          )}
+
+          {isLiveGuardian && showAddChild && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createChildMutation.mutate();
+              }}
+              className="space-y-3 rounded-xl border border-neutral-200 bg-white p-5"
+            >
+              <h2 className="text-sm font-semibold text-neutral-900">
+                إنشاء ملف طفل بدون بريد إلكتروني
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <input
+                  type="text"
+                  required
+                  placeholder="الاسم الأول"
+                  value={childFirst}
+                  onChange={(e) => setChildFirst(e.target.value)}
+                  className="rounded-lg border border-neutral-200 px-3 py-2 text-xs outline-none focus:border-emerald-600"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="اسم العائلة"
+                  value={childLast}
+                  onChange={(e) => setChildLast(e.target.value)}
+                  className="rounded-lg border border-neutral-200 px-3 py-2 text-xs outline-none focus:border-emerald-600"
+                />
+                <input
+                  type="text"
+                  dir="ltr"
+                  required
+                  placeholder="username"
+                  value={childUser}
+                  onChange={(e) => setChildUser(e.target.value)}
+                  className="rounded-lg border border-neutral-200 px-3 py-2 text-xs outline-none focus:border-emerald-600"
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  required
+                  minLength={4}
+                  maxLength={6}
+                  placeholder="PIN (4-6 digits)"
+                  value={childPin}
+                  onChange={(e) => setChildPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  className="tabular-nums rounded-lg border border-neutral-200 px-3 py-2 text-xs outline-none focus:border-emerald-600"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddChild(false)}
+                  className="rounded-lg border border-neutral-200 px-3 py-1.5 text-xs text-neutral-600 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={createChildMutation.isPending}
+                  className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  {createChildMutation.isPending ? "جارٍ الإنشاء..." : "حفظ ملف الطفل"}
+                </button>
+              </div>
+            </form>
+          )}
           {store.lastEvent && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900">
               {store.lastEvent}

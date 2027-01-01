@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useSession } from "@/components/auth/useSession";
 import {
   PERMISSION_CATALOG,
   getMemberEffectivePermissions,
@@ -10,6 +11,7 @@ import {
   type PermissionKey,
 } from "@/components/prototype/etkanProtoStore";
 import { IconCheck, IconPlus } from "./icons";
+import { LiveRolesPanel } from "./LiveRolesPanel";
 
 const GROUPS = [
   "الحلقات والجلسات",
@@ -20,6 +22,7 @@ const GROUPS = [
 ] as const;
 
 export function RolesSection() {
+  const session = useSession();
   const store = useEtkanProtoStore();
   const [selectedRoleId, setSelectedRoleId] = useState(
     store.roles.find((r) => r.id === "role_teacher")?.id ?? store.roles[0].id
@@ -32,6 +35,10 @@ export function RolesSection() {
     "groups.view_own",
     "library.read",
   ]);
+
+  if (session.isAuthenticated && session.hasPermission("roles.manage")) {
+    return <LiveRolesPanel slug={session.slug} />;
+  }
 
   const activeRole =
     store.roles.find((r) => r.id === selectedRoleId) ?? store.roles[0];
@@ -48,6 +55,19 @@ export function RolesSection() {
 
   return (
     <div className="space-y-6">
+      {!session.isAuthenticated && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-200/80 bg-white px-4 py-2.5 text-xs text-neutral-600">
+          <span>وضع المعاينة المحلية — سجّل الدخول للربط المباشر بقاعدة البيانات.</span>
+          <Link href="/login" className="font-medium text-emerald-700 hover:underline">
+            تسجيل الدخول ←
+          </Link>
+        </div>
+      )}
+      {session.isAuthenticated && !session.hasPermission("roles.manage") && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
+          صلاحية إدارة الأدوار (roles.manage) غير مفعّلة لحسابك الحالي.
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>

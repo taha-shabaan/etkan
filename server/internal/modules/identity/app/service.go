@@ -127,9 +127,181 @@ type JoinByInvitationInput struct {
 	LastName  string
 }
 
+const (
+	AccessTokenTTL  = 15 * time.Minute
+	RefreshTokenTTL = 7 * 24 * time.Hour
+)
+
 type AuthResult struct {
-	AccessToken string             `json:"access_token"`
-	User        contracts.UserView `json:"user"`
+	AccessToken  string             `json:"access_token"`
+	RefreshToken string             `json:"-"`
+	User         contracts.UserView `json:"user"`
+}
+
+func (s *Service) issueSessionTokens(ctx context.Context, academyID uuid.UUID, u *domain.User, userType string, roles []string) (AuthResult, error) {
+	accessToken, err := s.tokenMgr.IssueAccessToken(security.AccessTokenParams{
+		UserID:   u.ID,
+		TenantID: academyID,
+		UserType: userType,
+		Roles:    roles,
+	})
+	if err != nil {
+		return AuthResult{}, err
+	}
+	rawRefresh, err := s.tokenHash.RandomHex(32)
+	if err != nil {
+		return AuthResult{}, fmt.Errorf("generate refresh token: %w", err)
+	}
+	now := s.clock.Now().UTC()
+	session := &domain.AuthSession{
+		ID:          uuid.Must(uuid.NewV7()),
+		AcademyID:   academyID,
+		UserID:      u.ID,
+		RefreshHash: s.tokenHash.HashOpaqueToken(rawRefresh),
+		ExpiresAt:   now.Add(RefreshTokenTTL),
+		CreatedAt:   now,
+	}
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		return s.repo.CreateAuthSession(txCtx, session)
+	}); err != nil {
+		return AuthResult{}, err
+	}
+	return AuthResult{
+		AccessToken:  accessToken,
+		RefreshToken: rawRefresh,
+		User:         toUserView(u),
+	}, nil
+}
+
+func (s *Service) LoginAdult(ctx context.Context, academyID uuid.UUID, rawEmail, rawPassword string) (AuthResult, error) {
+	email, err := domain.NormalizeEmail(rawEmail)
+	if err != nil {
+		return AuthResult{}, domain.ErrInvalidCredentials
+	}
+	var user *domain.User
+	var hasMembership bool
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		var err error
+		user, err = s.repo.GetUserByEmail(txCtx, email)
+		if err != nil {
+			return err
+		}
+		if user.IsChild || !user.IsActive() {
+			return nil
+		}
+		hasMembership, err = s.repo.HasActiveMembership(txCtx, academyID, user.ID)
+		return err
+	}); err != nil {
+		return AuthResult{}, domain.ErrInvalidCredentials
+	}
+	// Check active status & Academy membership BEFORE bcrypt verify so disabled/foreign accounts never act as a password oracle.
+	if user.IsChild || !user.IsActive() {
+		return AuthResult{}, domain.ErrAccountDisabled
+	}
+	if !hasMembership {
+		return AuthResult{}, domain.ErrInvalidCredentials
+	}
+	if user.PasswordHash == nil || s.passwordHash.Verify(rawPassword, *user.PasswordHash) != nil {
+		return AuthResult{}, domain.ErrInvalidCredentials
+	}
+	return s.issueSessionTokens(ctx, academyID, user, domain.UserTypeTenantUser, nil)
+}
+
+func (s *Service) RefreshSession(ctx context.Context, academyID uuid.UUID, rawRefreshToken string) (AuthResult, error) {
+	trimmed := strings.TrimSpace(rawRefreshToken)
+	if trimmed == "" {
+		return AuthResult{}, domain.ErrInvalidCredentials
+	}
+	refreshHash := s.tokenHash.HashOpaqueToken(trimmed)
+	now := s.clock.Now().UTC()
+
+	var (
+		user     *domain.User
+		userType string
+		roles    []string
+	)
+	newRawRefresh, err := s.tokenHash.RandomHex(32)
+	if err != nil {
+		return AuthResult{}, fmt.Errorf("generate rotated refresh token: %w", err)
+	}
+
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		sess, err := s.repo.GetAuthSessionByRefreshHash(txCtx, academyID, refreshHash)
+		if err != nil {
+			return domain.ErrInvalidCredentials
+		}
+		if !sess.IsValid(now) {
+			return domain.ErrInvalidCredentials
+		}
+		u, err := s.repo.GetUserByID(txCtx, sess.UserID)
+		if err != nil {
+			return domain.ErrInvalidCredentials
+		}
+		if !u.IsActive() {
+			return domain.ErrAccountDisabled
+		}
+		active, err := s.repo.HasActiveMembership(txCtx, academyID, u.ID)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return domain.ErrAccountDisabled
+		}
+		if err := s.repo.RevokeAuthSessionByRefreshHash(txCtx, academyID, refreshHash, now); err != nil {
+			return err
+		}
+		rotated := &domain.AuthSession{
+			ID:          uuid.Must(uuid.NewV7()),
+			AcademyID:   academyID,
+			UserID:      u.ID,
+			RefreshHash: s.tokenHash.HashOpaqueToken(newRawRefresh),
+			ExpiresAt:   now.Add(RefreshTokenTTL),
+			CreatedAt:   now,
+		}
+		if err := s.repo.CreateAuthSession(txCtx, rotated); err != nil {
+			return err
+		}
+		user = u
+		if u.IsChild {
+			userType = domain.UserTypeChildProfile
+			roles = []string{"student"}
+		} else {
+			userType = domain.UserTypeTenantUser
+		}
+		return nil
+	}); err != nil {
+		return AuthResult{}, err
+	}
+
+	accessToken, err := s.tokenMgr.IssueAccessToken(security.AccessTokenParams{
+		UserID:   user.ID,
+		TenantID: academyID,
+		UserType: userType,
+		Roles:    roles,
+	})
+	if err != nil {
+		return AuthResult{}, err
+	}
+	return AuthResult{
+		AccessToken:  accessToken,
+		RefreshToken: newRawRefresh,
+		User:         toUserView(user),
+	}, nil
+}
+
+func (s *Service) LogoutSession(ctx context.Context, academyID uuid.UUID, rawRefreshToken string) error {
+	trimmed := strings.TrimSpace(rawRefreshToken)
+	if trimmed == "" {
+		return nil
+	}
+	refreshHash := s.tokenHash.HashOpaqueToken(trimmed)
+	err := s.withinTx(ctx, func(txCtx context.Context) error {
+		return s.repo.RevokeAuthSessionByRefreshHash(txCtx, academyID, refreshHash, s.clock.Now().UTC())
+	})
+	if errors.Is(err, domain.ErrInvalidCredentials) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) JoinByInvitation(ctx context.Context, input JoinByInvitationInput) (AuthResult, error) {
@@ -206,19 +378,7 @@ func (s *Service) JoinByInvitation(ctx context.Context, input JoinByInvitationIn
 		return AuthResult{}, err
 	}
 
-	token, err := s.tokenMgr.IssueAccessToken(security.AccessTokenParams{
-		UserID:   joinedUser.ID,
-		TenantID: input.AcademyID,
-		UserType: domain.UserTypeTenantUser,
-		Roles:    []string{roleCode},
-	})
-	if err != nil {
-		return AuthResult{}, err
-	}
-	return AuthResult{
-		AccessToken: token,
-		User:        toUserView(joinedUser),
-	}, nil
+	return s.issueSessionTokens(ctx, input.AcademyID, joinedUser, domain.UserTypeTenantUser, []string{roleCode})
 }
 
 type CreateChildProfileInput struct {
@@ -324,19 +484,7 @@ func (s *Service) SignInChildWithPIN(ctx context.Context, academyID uuid.UUID, r
 		return AuthResult{}, domain.ErrInvalidCredentials
 	}
 
-	token, err := s.tokenMgr.IssueAccessToken(security.AccessTokenParams{
-		UserID:   child.ID,
-		TenantID: academyID,
-		UserType: domain.UserTypeChildProfile,
-		Roles:    []string{"student"},
-	})
-	if err != nil {
-		return AuthResult{}, err
-	}
-	return AuthResult{
-		AccessToken: token,
-		User:        toUserView(child),
-	}, nil
+	return s.issueSessionTokens(ctx, academyID, child, domain.UserTypeChildProfile, []string{"student"})
 }
 
 func (s *Service) ListGuardianChildren(ctx context.Context, academyID, guardianID uuid.UUID) ([]contracts.UserView, error) {
@@ -377,19 +525,7 @@ func (s *Service) SwitchToChildProfile(ctx context.Context, academyID, guardianI
 		return AuthResult{}, err
 	}
 
-	token, err := s.tokenMgr.IssueAccessToken(security.AccessTokenParams{
-		UserID:   child.ID,
-		TenantID: academyID,
-		UserType: domain.UserTypeChildProfile,
-		Roles:    []string{"student"},
-	})
-	if err != nil {
-		return AuthResult{}, err
-	}
-	return AuthResult{
-		AccessToken: token,
-		User:        toUserView(child),
-	}, nil
+	return s.issueSessionTokens(ctx, academyID, child, domain.UserTypeChildProfile, []string{"student"})
 }
 
 func (s *Service) UpdateAccountSettings(ctx context.Context, userID uuid.UUID, userType, firstName, lastName string) error {

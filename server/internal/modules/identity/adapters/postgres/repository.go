@@ -216,6 +216,54 @@ func (r *Repository) UpdateAccountProfile(ctx context.Context, userID uuid.UUID,
 	return nil
 }
 
+func (r *Repository) CreateAuthSession(ctx context.Context, s *domain.AuthSession) error {
+	return r.q.InsertAuthSession(ctx, sqlcgen.InsertAuthSessionParams{
+		ID:          s.ID,
+		OrgID:       s.AcademyID,
+		UserID:      s.UserID,
+		RefreshHash: s.RefreshHash,
+		ExpiresAt:   s.ExpiresAt,
+		CreatedAt:   s.CreatedAt,
+	})
+}
+
+func (r *Repository) GetAuthSessionByRefreshHash(ctx context.Context, academyID uuid.UUID, refreshHash string) (*domain.AuthSession, error) {
+	row, err := r.q.GetAuthSessionByRefreshHash(ctx, sqlcgen.GetAuthSessionByRefreshHashParams{
+		OrgID:       academyID,
+		RefreshHash: refreshHash,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrInvalidCredentials
+		}
+		return nil, err
+	}
+	return &domain.AuthSession{
+		ID:          row.ID,
+		AcademyID:   row.OrgID,
+		UserID:      row.UserID,
+		RefreshHash: row.RefreshHash,
+		ExpiresAt:   row.ExpiresAt.UTC(),
+		RevokedAt:   row.RevokedAt,
+		CreatedAt:   row.CreatedAt.UTC(),
+	}, nil
+}
+
+func (r *Repository) RevokeAuthSessionByRefreshHash(ctx context.Context, academyID uuid.UUID, refreshHash string, now time.Time) error {
+	rows, err := r.q.RevokeAuthSessionByRefreshHash(ctx, sqlcgen.RevokeAuthSessionByRefreshHashParams{
+		OrgID:       academyID,
+		RefreshHash: refreshHash,
+		RevokedAt:   &now,
+	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return domain.ErrInvalidCredentials
+	}
+	return nil
+}
+
 func toDomainUser(
 	id uuid.UUID,
 	email, passwordHash *string,

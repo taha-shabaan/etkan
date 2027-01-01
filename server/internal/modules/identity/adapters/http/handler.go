@@ -13,15 +13,23 @@ import (
 	"github.com/etkan/server/internal/modules/identity/app"
 	"github.com/etkan/server/internal/modules/identity/contracts"
 	"github.com/etkan/server/internal/modules/identity/domain"
+	"github.com/etkan/server/internal/platform/http/cookies"
+	"github.com/etkan/server/internal/platform/http/middleware"
 	"github.com/etkan/server/internal/shared/contracts/auth"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
+const refreshCookiePath = "/api/v1/academy/identity/auth"
+
 // UseCases defines Identity commands & queries invoked by this HTTP adapter.
 type UseCases interface {
 	CreateInvitation(ctx context.Context, input app.CreateInvitationInput) (app.InvitationResult, error)
 	JoinByInvitation(ctx context.Context, input app.JoinByInvitationInput) (app.AuthResult, error)
+	LoginAdult(ctx context.Context, academyID uuid.UUID, rawEmail, rawPassword string) (app.AuthResult, error)
+	RefreshSession(ctx context.Context, academyID uuid.UUID, rawRefreshToken string) (app.AuthResult, error)
+	LogoutSession(ctx context.Context, academyID uuid.UUID, rawRefreshToken string) error
+	GetUserByID(ctx context.Context, userID uuid.UUID) (contracts.UserView, error)
 	CreateChildProfile(ctx context.Context, input app.CreateChildProfileInput) (contracts.UserView, error)
 	SignInChildWithPIN(ctx context.Context, academyID uuid.UUID, rawUsername, rawPIN string) (app.AuthResult, error)
 	ListGuardianChildren(ctx context.Context, academyID, guardianID uuid.UUID) ([]contracts.UserView, error)
@@ -51,8 +59,11 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 		scoped.Use(h.subdomainMW)
 	}
 
-	// Public Academy-scoped onboarding & Child PIN sign-in
+	// Public Academy-scoped onboarding, adult login, refresh/logout & Child PIN sign-in
 	scoped.POST("/join/:code", h.joinByInvitation)
+	scoped.POST("/auth/login", h.loginAdult)
+	scoped.POST("/auth/refresh", h.refreshSession)
+	scoped.POST("/auth/logout", h.logoutSession)
 	scoped.POST("/auth/child-pin", h.signInChildPIN)
 
 	// Authenticated routes
@@ -61,11 +72,134 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 		authed.Use(h.requireAuthMW)
 	}
 
+	authed.GET("/me", h.me)
 	authed.POST("/invitations", h.createInvitation)
 	authed.POST("/children", h.createChildProfile)
 	authed.GET("/guardian/children", h.listGuardianChildren)
 	authed.POST("/guardian/switch-child/:childId", h.switchToChild)
 	authed.PATCH("/account/settings", h.updateAccountSettings)
+}
+
+func isSecureRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
+func writeSessionCookies(c *gin.Context, res app.AuthResult) {
+	secure := isSecureRequest(c)
+	cookies.SetRefreshToken(c.Writer, res.AccessToken, cookies.RefreshCookieConfig{
+		Name:     middleware.AccessTokenCookieName,
+		MaxAge:   app.AccessTokenTTL,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		Path:     "/",
+	})
+	if res.RefreshToken != "" {
+		cookies.SetRefreshToken(c.Writer, res.RefreshToken, cookies.RefreshCookieConfig{
+			Name:     middleware.RefreshTokenCookieName,
+			MaxAge:   app.RefreshTokenTTL,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+			Path:     refreshCookiePath,
+		})
+	}
+}
+
+func clearSessionCookies(c *gin.Context) {
+	secure := isSecureRequest(c)
+	cookies.ClearRefreshToken(c.Writer, cookies.RefreshCookieConfig{
+		Name:     middleware.AccessTokenCookieName,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		Path:     "/",
+	})
+	cookies.ClearRefreshToken(c.Writer, cookies.RefreshCookieConfig{
+		Name:     middleware.RefreshTokenCookieName,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		Path:     refreshCookiePath,
+	})
+}
+
+type loginRequest struct {
+	Email    string `json:"email" binding:"required"`
+	Password string `json:"password" binding:"required"`
+}
+
+func (h *Handler) loginAdult(c *gin.Context) {
+	_, academyID, ok := academyFromContext(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	var req loginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid login payload"})
+		return
+	}
+	res, err := h.svc.LoginAdult(c.Request.Context(), academyID, req.Email, req.Password)
+	if err != nil {
+		handleIdentityError(c, err)
+		return
+	}
+	writeSessionCookies(c, res)
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *Handler) refreshSession(c *gin.Context) {
+	_, academyID, ok := academyFromContext(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	rawRefresh, err := cookies.ReadRefreshToken(c.Request, middleware.RefreshTokenCookieName)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": domain.ErrInvalidCredentials.Error()})
+		return
+	}
+	res, err := h.svc.RefreshSession(c.Request.Context(), academyID, rawRefresh)
+	if err != nil {
+		clearSessionCookies(c)
+		handleIdentityError(c, err)
+		return
+	}
+	writeSessionCookies(c, res)
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *Handler) logoutSession(c *gin.Context) {
+	_, academyID, ok := academyFromContext(c)
+	if ok {
+		if rawRefresh, err := cookies.ReadRefreshToken(c.Request, middleware.RefreshTokenCookieName); err == nil {
+			_ = h.svc.LogoutSession(c.Request.Context(), academyID, rawRefresh)
+		}
+	}
+	clearSessionCookies(c)
+	c.JSON(http.StatusOK, gin.H{"status": "logged_out"})
+}
+
+func (h *Handler) me(c *gin.Context) {
+	acView, _, ok := academyFromContext(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	ac, ok := auth.Get(c.Request.Context())
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	user, err := h.svc.GetUserByID(c.Request.Context(), ac.GetUserID())
+	if err != nil {
+		handleIdentityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"user":        user,
+		"user_type":   ac.GetUserType(),
+		"roles":       ac.GetRoles(),
+		"permissions": ac.GetPermissions(),
+		"academy":     acView,
+	})
 }
 
 func academyFromContext(c *gin.Context) (academycontracts.AcademyView, uuid.UUID, bool) {
@@ -179,6 +313,7 @@ func (h *Handler) joinByInvitation(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
+	writeSessionCookies(c, res)
 	c.JSON(http.StatusCreated, res)
 }
 
@@ -203,6 +338,7 @@ func (h *Handler) signInChildPIN(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
+	writeSessionCookies(c, res)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -320,6 +456,7 @@ func (h *Handler) switchToChild(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
+	writeSessionCookies(c, res)
 	c.JSON(http.StatusOK, res)
 }
 
