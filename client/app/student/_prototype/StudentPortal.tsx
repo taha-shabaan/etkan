@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "@/components/auth/useSession";
 import { StudentProgressFeed } from "@/components/curriculum/StudentProgressFeed";
 import { LiveGamificationPanel } from "@/components/gamification/LiveGamificationPanel";
+import { DualScopeLibraryPanel } from "@/components/library/DualScopeLibraryPanel";
 import { ApiError, api } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
 import {
@@ -660,7 +661,11 @@ export function StudentPortal() {
           )}
 
           {/* TAB 5: Student Library (auto-hides Teachers-Only articles) */}
-          {tab === "library" && (
+          {tab === "library" && session.isAuthenticated && (
+            <DualScopeLibraryPanel slug={session.slug} canPublish={false} />
+          )}
+
+          {tab === "library" && !session.isAuthenticated && (
             <div className="space-y-4">
               <div>
                 <h1 className="text-xl font-semibold text-neutral-950">مكتبة الطالب</h1>

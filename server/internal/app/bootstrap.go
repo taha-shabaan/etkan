@@ -22,6 +22,8 @@ import (
 	gampg "github.com/etkan/server/internal/modules/gamification/adapters/postgres"
 	"github.com/etkan/server/internal/modules/identity"
 	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
+	"github.com/etkan/server/internal/modules/library"
+	libpg "github.com/etkan/server/internal/modules/library/adapters/postgres"
 	"github.com/etkan/server/internal/modules/teaching"
 	teachingpg "github.com/etkan/server/internal/modules/teaching/adapters/postgres"
 	teachingapp "github.com/etkan/server/internal/modules/teaching/app"
@@ -68,6 +70,7 @@ type Options struct {
 	OAuthTokenEncryptKey string
 	OAuthFrontendScheme  string
 	ChatChannelPrefix    string
+	LibraryQuotaBytes    int64
 }
 
 // ExternalPorts holds swappable infrastructure and third-party adapters.
@@ -96,6 +99,7 @@ type Application struct {
 	Communication *communication.Module
 	Curriculum    *curriculum.Module
 	Gamification  *gamification.Module
+	Library       *library.Module
 	TokenManager  security.TokenManager
 }
 
@@ -187,6 +191,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		commMod     *communication.Module
 		currMod     *curriculum.Module
 		gamMod      *gamification.Module
+		libMod      *library.Module
 	)
 	storageClient := ports.Storage
 	if storageClient == nil {
@@ -268,6 +273,15 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)
+		libMod = library.NewModule(
+			libpg.NewRepository(ports.DB),
+			txManager,
+			storageClient,
+			clk,
+			opts.LibraryQuotaBytes,
+			academyMod.SubdomainMiddleware(),
+			requireAuthMW,
+		)
 	}
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
@@ -289,6 +303,9 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if gamMod != nil {
 		gamMod.MountRoutes(v1)
 	}
+	if libMod != nil {
+		libMod.MountRoutes(v1)
+	}
 
 	return &Application{
 		Router:        router,
@@ -301,6 +318,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		Communication: commMod,
 		Curriculum:    currMod,
 		Gamification:  gamMod,
+		Library:       libMod,
 		TokenManager:  tokenMgr,
 	}, nil
 }

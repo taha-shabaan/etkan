@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSession } from "@/components/auth/useSession";
 import { ProgressLogComposer } from "@/components/curriculum/ProgressLogComposer";
 import { ChallengeAssignerCard } from "@/components/gamification/ChallengeAssignerCard";
+import { DualScopeLibraryPanel } from "@/components/library/DualScopeLibraryPanel";
 import { LiveSessionsPanel } from "@/components/teaching/LiveSessionsPanel";
 import { MeetingConnectionsCard } from "@/components/teaching/MeetingConnectionsCard";
 import {
@@ -803,7 +804,11 @@ export function TeacherPortal() {
           )}
 
           {/* SECTION 5: Library (Publish gated by library.publish permission!) */}
-          {section === "library" && (
+          {section === "library" && isLive && (
+            <DualScopeLibraryPanel slug={session.slug} canPublish={canPublishLibrary} />
+          )}
+
+          {section === "library" && !isLive && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
