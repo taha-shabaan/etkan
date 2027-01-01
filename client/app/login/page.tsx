@@ -28,7 +28,7 @@ function LoginForm() {
 
   const loginMutation = useMutation({
     mutationFn: async () => {
-      const slug = academySlug.trim().toLowerCase() || null;
+      const slug = effectiveSlug.trim().toLowerCase() || null;
       if (!slug) {
         throw new ApiError(
           400,
@@ -41,7 +41,7 @@ function LoginForm() {
       return api.getMe(slug);
     },
     onSuccess: (me) => {
-      const slug = academySlug.trim().toLowerCase() || null;
+      const slug = effectiveSlug.trim().toLowerCase() || null;
       queryClient.setQueryData(queryKeys.me(slug), me);
       const isStaff = me.roles.some((r) =>
         ["owner", "manager", "teacher"].includes(r)
@@ -204,8 +204,8 @@ function LoginForm() {
         <div className="border-t border-neutral-100 pt-4 text-center">
           <Link
             href={
-              academySlug.trim()
-                ? `/child-login?academy=${encodeURIComponent(academySlug.trim().toLowerCase())}`
+              effectiveSlug.trim()
+                ? `/child-login?academy=${encodeURIComponent(effectiveSlug.trim().toLowerCase())}`
                 : "/child-login"
             }
             data-testid="login-child-link"

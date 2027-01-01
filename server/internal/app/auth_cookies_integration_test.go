@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	academycontracts "github.com/etkan/server/internal/modules/academy/contracts"
 	"github.com/etkan/server/internal/platform/database"
@@ -156,9 +158,132 @@ func TestIdentityHttpOnlyCookiesLoginRefreshLogoutAndMe(t *testing.T) {
 	if logoutResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected logout -> 200, got %d", logoutResp.StatusCode)
 	}
+	// Repeat idempotent logout without cookie still returns 200.
+	logoutAgain := doReq(srv.Client(), host, http.MethodPost, "/api/v1/academy/identity/auth/logout", "")
+	logoutAgain.Body.Close()
+	if logoutAgain.StatusCode != http.StatusOK {
+		t.Fatalf("expected idempotent logout -> 200, got %d", logoutAgain.StatusCode)
+	}
 	meAfterLogout := doReq(client, host, http.MethodGet, "/api/v1/academy/identity/me", "")
 	meAfterLogout.Body.Close()
 	if meAfterLogout.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected /me after logout -> 401, got %d", meAfterLogout.StatusCode)
+	}
+}
+
+func TestIdentityRefreshConcurrencyAndEdgeCases(t *testing.T) {
+	testDB := testkit.OpenTestDB(t)
+	pool := &database.Pool{Pool: testDB.Pool}
+	application, srv, clk := newTestApp(t, pool)
+
+	doReq := func(c *http.Client, host, method, path, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Host = host
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	reg := doReq(srv.Client(), "etkan.com", http.MethodPost, "/api/v1/academies", `{"name":"Refresh Edge","slug":"ref-edge"}`)
+	var ac academycontracts.AcademyView
+	_ = json.NewDecoder(reg.Body).Decode(&ac)
+	reg.Body.Close()
+	acID := uuid.MustParse(ac.ID)
+	host := "ref-edge.etkan.com"
+
+	pwHash, _ := password.NewHasher().Hash("StrongPass123!")
+	uid := uuid.New()
+	_, _ = pool.Exec(t.Context(), `INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1,'u@ref-edge.etkan.com',$2,'U','Edge','active')`, uid, pwHash)
+	_, _ = pool.Exec(t.Context(), `INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1,$2,'active')`, acID, uid)
+	_ = application.Academy.AssignRoleByCode(t.Context(), acID, uid, "teacher")
+
+	loginResp := doReq(srv.Client(), host, http.MethodPost, "/api/v1/academy/identity/auth/login", `{"email":"u@ref-edge.etkan.com","password":"StrongPass123!"}`)
+	var refreshCookie *http.Cookie
+	for _, ck := range loginResp.Cookies() {
+		if ck.Name == "etkan_refresh_token" {
+			c := *ck
+			refreshCookie = &c
+		}
+	}
+	loginResp.Body.Close()
+	if refreshCookie == nil {
+		t.Fatalf("expected refresh cookie on login")
+	}
+
+	// 1. Concurrent refresh with the SAME cookie: strictly 1 succeeds (200) and 3 fail (401).
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		statusCodes []int
+	)
+	gate := make(chan struct{})
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-gate
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/academy/identity/auth/refresh", nil)
+			req.Host = host
+			req.AddCookie(refreshCookie)
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				mu.Lock()
+				statusCodes = append(statusCodes, 0)
+				mu.Unlock()
+				return
+			}
+			resp.Body.Close()
+			mu.Lock()
+			statusCodes = append(statusCodes, resp.StatusCode)
+			mu.Unlock()
+		}()
+	}
+	close(gate)
+	wg.Wait()
+
+	okCount, unauthCount := 0, 0
+	for _, code := range statusCodes {
+		switch code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusUnauthorized:
+			unauthCount++
+		}
+	}
+	if okCount != 1 || unauthCount != 3 {
+		t.Fatalf("expected strictly 1x 200 and 3x 401 on concurrent refresh, got %v", statusCodes)
+	}
+
+	// 2. Expired refresh token rejected with 401 after 7 days + 1 second.
+	login2 := doReq(srv.Client(), host, http.MethodPost, "/api/v1/academy/identity/auth/login", `{"email":"u@ref-edge.etkan.com","password":"StrongPass123!"}`)
+	var refreshCookie2 *http.Cookie
+	for _, ck := range login2.Cookies() {
+		if ck.Name == "etkan_refresh_token" {
+			c := *ck
+			refreshCookie2 = &c
+		}
+	}
+	login2.Body.Close()
+
+	clk.Advance(7*24*time.Hour + time.Second)
+	expReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/academy/identity/auth/refresh", nil)
+	expReq.Host = host
+	expReq.AddCookie(refreshCookie2)
+	expResp, err := srv.Client().Do(expReq)
+	if err != nil {
+		t.Fatalf("expired refresh: %v", err)
+	}
+	expResp.Body.Close()
+	if expResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected expired refresh -> 401, got %d", expResp.StatusCode)
 	}
 }

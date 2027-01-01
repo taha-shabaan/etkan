@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { PrototypePortalBar } from "@/components/prototype/PrototypePortalBar";
 import { ApiError, api, detectAcademySlug } from "@/lib/api";
+import { RESERVED_SUBDOMAIN_SLUGS } from "@/lib/subdomain";
 import {
   INITIAL_AR_STATE,
   type ArProtoActions,
@@ -24,18 +25,6 @@ const VALID_SECTIONS: NavSection[] = [
   "tuition",
   "roles",
 ];
-
-const RESERVED_SLUGS = new Set([
-  "www",
-  "admin",
-  "api",
-  "auth",
-  "app",
-  "mail",
-  "static",
-  "assets",
-  "cdn",
-]);
 
 export function DashboardPrototypeShell() {
   const searchParams = useSearchParams();
@@ -111,7 +100,7 @@ export function DashboardPrototypeShell() {
             : "النطاق الفرعي يجب أن يتكون من 3 إلى 48 حرفًا إنجليزيًا صغيرًا أو رقمًا",
       };
     }
-    if (RESERVED_SLUGS.has(slug)) {
+    if (RESERVED_SUBDOMAIN_SLUGS.has(slug)) {
       return {
         ok: false,
         error:

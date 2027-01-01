@@ -250,12 +250,18 @@ func (r *Repository) GetAuthSessionByRefreshHash(ctx context.Context, academyID 
 }
 
 func (r *Repository) RevokeAuthSessionByRefreshHash(ctx context.Context, academyID uuid.UUID, refreshHash string, now time.Time) error {
-	_, err := r.q.RevokeAuthSessionByRefreshHash(ctx, sqlcgen.RevokeAuthSessionByRefreshHashParams{
+	rows, err := r.q.RevokeAuthSessionByRefreshHash(ctx, sqlcgen.RevokeAuthSessionByRefreshHashParams{
 		OrgID:       academyID,
 		RefreshHash: refreshHash,
 		RevokedAt:   &now,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return domain.ErrInvalidCredentials
+	}
+	return nil
 }
 
 func toDomainUser(

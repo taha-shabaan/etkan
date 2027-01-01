@@ -218,6 +218,7 @@ func (s *Service) RefreshSession(ctx context.Context, academyID uuid.UUID, rawRe
 	var (
 		user     *domain.User
 		userType string
+		roles    []string
 	)
 	newRawRefresh, err := s.tokenHash.RandomHex(32)
 	if err != nil {
@@ -263,6 +264,7 @@ func (s *Service) RefreshSession(ctx context.Context, academyID uuid.UUID, rawRe
 		user = u
 		if u.IsChild {
 			userType = domain.UserTypeChildProfile
+			roles = []string{"student"}
 		} else {
 			userType = domain.UserTypeTenantUser
 		}
@@ -275,6 +277,7 @@ func (s *Service) RefreshSession(ctx context.Context, academyID uuid.UUID, rawRe
 		UserID:   user.ID,
 		TenantID: academyID,
 		UserType: userType,
+		Roles:    roles,
 	})
 	if err != nil {
 		return AuthResult{}, err
@@ -292,9 +295,13 @@ func (s *Service) LogoutSession(ctx context.Context, academyID uuid.UUID, rawRef
 		return nil
 	}
 	refreshHash := s.tokenHash.HashOpaqueToken(trimmed)
-	return s.withinTx(ctx, func(txCtx context.Context) error {
+	err := s.withinTx(ctx, func(txCtx context.Context) error {
 		return s.repo.RevokeAuthSessionByRefreshHash(txCtx, academyID, refreshHash, s.clock.Now().UTC())
 	})
+	if errors.Is(err, domain.ErrInvalidCredentials) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) JoinByInvitation(ctx context.Context, input JoinByInvitationInput) (AuthResult, error) {

@@ -52,6 +52,7 @@ const getAuthSessionByRefreshHash = `-- name: GetAuthSessionByRefreshHash :one
 SELECT id, org_id, user_id, refresh_hash, expires_at, revoked_at, created_at
 FROM auth_sessions
 WHERE org_id = $1 AND refresh_hash = $2
+FOR UPDATE
 `
 
 type GetAuthSessionByRefreshHashParams struct {

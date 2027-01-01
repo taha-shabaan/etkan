@@ -1,35 +1,11 @@
 import http from "node:http";
 import https from "node:https";
 import { NextRequest, NextResponse } from "next/server";
+import { extractSubdomainFromHost } from "@/lib/subdomain";
+
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const RESERVED_SLUGS = new Set([
-  "www",
-  "admin",
-  "api",
-  "auth",
-  "app",
-  "mail",
-  "static",
-  "assets",
-  "cdn",
-]);
-
-function extractSubdomainSlug(hostHeader: string | null): string | null {
-  if (!hostHeader) return null;
-  const host = hostHeader.toLowerCase().split(":")[0].replace(/\.$/, "");
-  for (const suffix of [".etkan.com", ".localhost"]) {
-    if (host.endsWith(suffix)) {
-      const sub = host.slice(0, -suffix.length);
-      if (sub && !sub.includes(".") && !RESERVED_SLUGS.has(sub)) {
-        return sub;
-      }
-    }
-  }
-  return null;
-}
 
 function getBackendBaseUrl(): URL {
   const raw =
@@ -58,7 +34,7 @@ async function proxyRequest(
   const baseDomain = (process.env.APP_BASE_DOMAIN || "etkan.com").toLowerCase();
 
   const headerSlug = req.headers.get("x-academy-slug")?.trim().toLowerCase() || null;
-  const hostSlug = extractSubdomainSlug(req.headers.get("host"));
+  const hostSlug = extractSubdomainFromHost(req.headers.get("host"));
   const activeSlug = headerSlug || hostSlug;
 
   const targetPath = `/api/v1/${path.join("/")}${req.nextUrl.search}`;
@@ -77,6 +53,7 @@ async function proxyRequest(
     const val = req.headers.get(key);
     if (val) outgoingHeaders[key] = val;
   }
+  outgoingHeaders["x-forwarded-proto"] = isHttps ? "https" : "http";
 
   if (activeSlug) {
     outgoingHeaders["host"] = `${activeSlug}.${baseDomain}`;

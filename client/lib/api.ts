@@ -1,3 +1,5 @@
+import { extractSubdomainFromHost } from "./subdomain";
+
 export interface AcademyView {
   id: string;
   name: string;
@@ -121,30 +123,9 @@ export class ApiError extends Error {
   }
 }
 
-const RESERVED_SLUGS = new Set([
-  "www",
-  "admin",
-  "api",
-  "auth",
-  "app",
-  "mail",
-  "static",
-  "assets",
-  "cdn",
-]);
-
 export function detectHostAcademySlug(): string | null {
   if (typeof window === "undefined") return null;
-  const host = window.location.hostname.toLowerCase().split(":")[0];
-  for (const suffix of [".etkan.com", ".localhost"]) {
-    if (host.endsWith(suffix)) {
-      const sub = host.slice(0, -suffix.length);
-      if (sub && !sub.includes(".") && !RESERVED_SLUGS.has(sub)) {
-        return sub;
-      }
-    }
-  }
-  return null;
+  return extractSubdomainFromHost(window.location.hostname);
 }
 
 export function detectAcademySlug(): string | null {

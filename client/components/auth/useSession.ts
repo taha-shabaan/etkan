@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, detectAcademySlug, type MeResponse } from "@/lib/api";
+import { api, type MeResponse } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
+import { useAcademySlug } from "./useAcademySlug";
 
 export function useSession() {
   const queryClient = useQueryClient();
-  const [slug] = useState<string | null>(() => detectAcademySlug());
+  const { activeSlug: slug } = useAcademySlug();
 
   const meQuery = useQuery<MeResponse>({
     queryKey: queryKeys.me(slug),

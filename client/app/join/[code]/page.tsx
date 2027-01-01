@@ -32,7 +32,7 @@ function JoinForm() {
 
   const joinMutation = useMutation({
     mutationFn: async () => {
-      const slug = academySlug.trim().toLowerCase() || null;
+      const slug = effectiveSlug.trim().toLowerCase() || null;
       if (!slug) {
         throw new ApiError(
           400,
@@ -52,7 +52,7 @@ function JoinForm() {
       return api.getMe(slug);
     },
     onSuccess: (me) => {
-      const slug = academySlug.trim().toLowerCase() || null;
+      const slug = effectiveSlug.trim().toLowerCase() || null;
       queryClient.setQueryData(queryKeys.me(slug), me);
       const isStaff = me.roles.some((r) =>
         ["owner", "manager", "teacher"].includes(r)

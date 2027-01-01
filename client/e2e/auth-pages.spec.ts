@@ -53,4 +53,28 @@ test.describe("Onboarding & Auth Pages (Tickets 01-04)", () => {
     await page.getByTestId("pin-key-back").click();
     await expect(submitBtn).toBeDisabled();
   });
+
+  test("submits /login using subdomain Host without showing slug input and sends X-Academy-Slug", async ({
+    page,
+  }) => {
+    let capturedSlugHeader: string | null = null;
+    await page.route("**/api/v1/academy/identity/auth/login", async (route) => {
+      capturedSlugHeader = route.request().headers()["x-academy-slug"] ?? null;
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "invalid credentials" }),
+      });
+    });
+
+    await page.goto("http://alnoor.localhost:3100/login");
+    await expect(page.getByTestId("login-academy-slug")).toHaveCount(0);
+
+    await page.getByTestId("login-email").fill("teacher@alnoor.etkan.com");
+    await page.getByTestId("login-password").fill("Secret123!");
+    await page.getByTestId("login-submit").click();
+
+    await expect(page.getByTestId("login-error")).toBeVisible();
+    expect(capturedSlugHeader).toBe("alnoor");
+  });
 });
