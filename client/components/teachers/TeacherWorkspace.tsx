@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAcademySlug } from "@/components/auth/useAcademySlug";
 import { useSession } from "@/components/auth/useSession";
 import { LiveChatPanel } from "@/components/communication/LiveChatPanel";
 import { ProgressLogComposer } from "@/components/curriculum/ProgressLogComposer";
@@ -21,6 +22,11 @@ import {
   IconStudents,
 } from "@/components/ui/icons";
 import { AuthRequiredCard, LoadingSkeleton } from "@/components/ui/StateBlocks";
+import {
+  canAccessAcademyDashboard,
+  canAccessTeacherPortal,
+  resolveHomeUrl,
+} from "@/lib/routing";
 
 type TeacherSection = "sessions" | "students" | "games" | "chat" | "library";
 
@@ -28,11 +34,19 @@ export function TeacherWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
+  const { hostSlug } = useAcademySlug();
   const session = useSession();
   const [section, setSection] = useState<TeacherSection>("sessions");
   const [localeOverride, setLocaleOverride] = useState<"ar" | "en" | null>(null);
 
   const isLive = session.isAuthenticated && Boolean(session.me);
+  const allowedHere = !isLive || canAccessTeacherPortal(session.me!);
+
+  useEffect(() => {
+    if (isLive && session.me && !canAccessTeacherPortal(session.me)) {
+      router.replace(resolveHomeUrl(session.me, session.slug, hostSlug));
+    }
+  }, [isLive, session.me, session.slug, hostSlug, router]);
   const canManageGroups = session.hasPermission("groups.manage");
   const canPublishLibrary = session.hasPermission("library.publish");
   const canAssignGames = session.hasPermission("games.assign") || canManageGroups;
@@ -114,8 +128,10 @@ export function TeacherWorkspace() {
       onToggleLocale={() => setLocaleOverride(lang === "ar" ? "en" : "ar")}
       onLogout={isLive ? handleLogout : undefined}
       portalLinks={[
-        { href: "/dashboard", label: "لوحة الأكاديمية ←" },
-        { href: "/chat", label: "المحادثات بملء الشاشة ←" },
+        ...(isLive && session.me && canAccessAcademyDashboard(session.me)
+          ? [{ href: "/dashboard", label: lang === "en" ? "Academy Dashboard →" : "لوحة الأكاديمية ←" }]
+          : []),
+        { href: "/chat", label: lang === "en" ? "Full-Screen Chat →" : "المحادثات بملء الشاشة ←" },
       ]}
       sidebarExtra={
         isLive ? (
@@ -126,7 +142,7 @@ export function TeacherWorkspace() {
       }
     >
       <div className="space-y-6">
-        {session.isLoading ? (
+        {session.isLoading || !allowedHere ? (
           <LoadingSkeleton rows={4} />
         ) : !isLive ? (
           <AuthRequiredCard

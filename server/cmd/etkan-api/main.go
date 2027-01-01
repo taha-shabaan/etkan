@@ -86,6 +86,7 @@ func run() error {
 	application, err := etkanapp.New(
 		etkanapp.Options{
 			BaseDomain:           cfg.App.BaseDomain,
+			CookieDomain:         cfg.Auth.CookieDomain,
 			CORSOrigins:          cfg.Server.CORSOrigins,
 			JWTSecret:            cfg.JWT.Secret,
 			OAuthCallbackBaseURL: callbackBase,

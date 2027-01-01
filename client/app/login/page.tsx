@@ -1,13 +1,15 @@
 "use client";
 
-import { Suspense, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AuthShell, type AuthLocale } from "@/components/auth/AuthShell";
 import { useAcademySlug } from "@/components/auth/useAcademySlug";
+import { useSession } from "@/components/auth/useSession";
 import { ApiError, api } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
+import { resolveHomeUrl } from "@/lib/routing";
 
 function LoginForm() {
   const router = useRouter();
@@ -18,6 +20,7 @@ function LoginForm() {
     searchParams.get("lang") === "en" ? "en" : "ar"
   );
   const { querySlug, hostSlug } = useAcademySlug();
+  const session = useSession();
   const [academySlug, setAcademySlug] = useState(querySlug ?? "");
   const effectiveSlug = hostSlug ?? academySlug;
   const [email, setEmail] = useState("");
@@ -25,6 +28,17 @@ function LoginForm() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isAR = locale === "ar";
+
+  useEffect(() => {
+    if (session.isAuthenticated && session.me) {
+      const next = searchParams.get("next");
+      if (next && next.startsWith("/")) {
+        router.replace(next);
+      } else {
+        router.replace(resolveHomeUrl(session.me, session.slug, hostSlug));
+      }
+    }
+  }, [session.isAuthenticated, session.me, session.slug, hostSlug, searchParams, router]);
 
   const loginMutation = useMutation({
     mutationFn: async () => {
@@ -43,16 +57,11 @@ function LoginForm() {
     onSuccess: (me) => {
       const slug = effectiveSlug.trim().toLowerCase() || null;
       queryClient.setQueryData(queryKeys.me(slug), me);
-      const isStaff = me.roles.some((r) =>
-        ["owner", "manager", "teacher"].includes(r)
-      );
       const next = searchParams.get("next");
       if (next && next.startsWith("/")) {
-        router.push(next);
-      } else if (isStaff) {
-        router.push(slug ? `/dashboard?academy=${encodeURIComponent(slug)}` : "/dashboard");
+        router.replace(next);
       } else {
-        router.push(slug ? `/student?academy=${encodeURIComponent(slug)}` : "/student");
+        router.replace(resolveHomeUrl(me, slug, hostSlug));
       }
     },
     onError: (err) => {

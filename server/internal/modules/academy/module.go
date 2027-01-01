@@ -3,6 +3,8 @@ package academy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	academyhttp "github.com/etkan/server/internal/modules/academy/adapters/http"
 	"github.com/etkan/server/internal/modules/academy/app"
@@ -61,6 +63,29 @@ func (m *Module) SubdomainMiddleware() gin.HandlerFunc {
 // AssignRoleByCode assigns a built-in Role by code to a member (wired at composition root).
 func (m *Module) AssignRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
 	return m.service.AssignRoleByCode(ctx, academyID, userID, roleCode)
+}
+
+// RegisterAcademy creates an Academy and seeds its built-in Roles (wired at composition root for signup).
+func (m *Module) RegisterAcademy(ctx context.Context, name, slug, defaultLocale string) (contracts.AcademyView, error) {
+	view, err := m.service.RegisterAcademy(ctx, app.RegisterAcademyInput{
+		Name:          name,
+		Slug:          slug,
+		DefaultLocale: defaultLocale,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrSlugTaken):
+			return contracts.AcademyView{}, fmt.Errorf("%w: %v", contracts.ErrAcademySlugTaken, err)
+		case errors.Is(err, domain.ErrInvalidName),
+			errors.Is(err, domain.ErrInvalidSlug),
+			errors.Is(err, domain.ErrReservedSlug),
+			errors.Is(err, domain.ErrInvalidLocale):
+			return contracts.AcademyView{}, fmt.Errorf("%w: %v", contracts.ErrInvalidAcademy, err)
+		default:
+			return contracts.AcademyView{}, err
+		}
+	}
+	return view, nil
 }
 
 // ConfigureRoster wires the RosterRepository and auth-only middleware for teacher-isolated roster routes.

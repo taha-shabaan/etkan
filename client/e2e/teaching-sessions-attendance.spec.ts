@@ -7,7 +7,10 @@ const STUDENT_1_ID = "01950000-0000-7000-8000-000000000031";
 const STUDENT_2_ID = "01950000-0000-7000-8000-000000000032";
 const ACADEMY_ID = "01950000-0000-7000-8000-000000000099";
 
-async function mockAuthenticatedTeachingApi(page: Page) {
+async function mockAuthenticatedTeachingApi(
+  page: Page,
+  options: { roles?: string[]; permissions?: string[] } = {}
+) {
   let timezone = "Africa/Cairo";
   let sessionStatus: "scheduled" | "live" | "completed" | "cancelled" = "scheduled";
   const attendanceStatuses: Record<string, "scheduled" | "present" | "absent" | "excused"> = {
@@ -66,8 +69,8 @@ async function mockAuthenticatedTeachingApi(page: Page) {
           status: "active",
         },
         user_type: "tenant_user",
-        roles: ["teacher"],
-        permissions: ["groups.view_own", "sessions.conduct", "sessions.attendance"],
+        roles: options.roles ?? ["teacher"],
+        permissions: options.permissions ?? ["groups.view_own", "sessions.conduct", "sessions.attendance"],
         academy: {
           id: ACADEMY_ID,
           name: "أكاديمية النور",
@@ -291,7 +294,10 @@ test.describe("ClassGroups, Live Sessions & Per-Student Attendance (Ticket 05)",
   test("renders live Sessions & attendance controls on /dashboard?section=groups when authenticated", async ({
     page,
   }) => {
-    await mockAuthenticatedTeachingApi(page);
+    await mockAuthenticatedTeachingApi(page, {
+      roles: ["owner"],
+      permissions: ["roles.manage", "groups.manage", "sessions.conduct", "sessions.attendance"],
+    });
 
     await page.goto("http://alnoor.localhost:3100/dashboard?section=groups");
     await expect(page.getByTestId("live-sessions-panel")).toBeVisible();

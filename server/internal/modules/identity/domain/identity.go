@@ -26,6 +26,7 @@ var (
 	ErrInvitationEmailMismatch   = errors.New("invitation is restricted to a different email")
 	ErrInvalidInvitationRole     = errors.New("invitation role code is required")
 	ErrInvalidEmail              = errors.New("valid email is required")
+	ErrWeakPassword              = errors.New("password must be at least 8 characters")
 	ErrInvalidName               = errors.New("first and last name are required")
 	ErrInvalidChildUsername      = errors.New("child username must be 3-32 lowercase letters, digits, underscores, or hyphens")
 	ErrInvalidChildPIN           = errors.New("child PIN must be 4 to 6 numeric digits")
