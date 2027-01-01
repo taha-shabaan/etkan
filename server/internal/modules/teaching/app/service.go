@@ -15,6 +15,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	permGroupsManage       = "groups.manage"
+	permGroupsViewAll      = "groups.view_all"
+	permGroupsViewOwn      = "groups.view_own"
+	permSessionsConduct    = "sessions.conduct"
+	permSessionsAttendance = "sessions.attendance"
+	roleStudent            = "student"
+)
+
 type CallerScope struct {
 	UserID      uuid.UUID
 	Roles       []string
@@ -104,9 +113,9 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 	}
 	teacherID, err := uuid.Parse(snap.TeacherID)
 	if err != nil {
-		return SessionDetailView{}, domain.ErrInvalidSessionWindow
+		return SessionDetailView{}, domain.ErrCorruptClassGroupSnapshot
 	}
-	if !caller.Has("groups.manage") && !(caller.Has("sessions.conduct") && teacherID == caller.UserID) {
+	if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsConduct) && teacherID == caller.UserID) {
 		return SessionDetailView{}, domain.ErrForbiddenScope
 	}
 
@@ -114,7 +123,7 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 	for _, raw := range snap.StudentIDs {
 		sid, parseErr := uuid.Parse(raw)
 		if parseErr != nil {
-			return SessionDetailView{}, domain.ErrInvalidSessionWindow
+			return SessionDetailView{}, domain.ErrCorruptClassGroupSnapshot
 		}
 		studentIDs = append(studentIDs, sid)
 	}
@@ -139,6 +148,9 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 		if idem != "" {
 			existing, lookupErr := s.repo.GetSessionByIdempotencyKey(txCtx, academyID, idem)
 			if lookupErr == nil && existing != nil {
+				if !existing.MatchesIdempotencyInput(input.ClassGroupID, input.StartsAt, input.EndsAt) {
+					return domain.ErrIdempotencyConflict
+				}
 				detail, lookupErr = s.loadDetailView(txCtx, academyID, caller.UserID, existing)
 				return lookupErr
 			}
@@ -165,11 +177,17 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 			if lookupErr != nil {
 				return lookupErr
 			}
+			if !existing.MatchesIdempotencyInput(input.ClassGroupID, input.StartsAt, input.EndsAt) {
+				return domain.ErrIdempotencyConflict
+			}
 			recovered, lookupErr = s.loadDetailView(txCtx, academyID, caller.UserID, existing)
 			return lookupErr
 		})
 		if recErr == nil {
 			return recovered, nil
+		}
+		if errors.Is(recErr, domain.ErrIdempotencyConflict) {
+			return SessionDetailView{}, recErr
 		}
 	}
 	if err != nil {
@@ -190,9 +208,11 @@ func (s *Service) ListSessions(ctx context.Context, academyID uuid.UUID, caller 
 			return err
 		}
 		switch {
-		case caller.Has("groups.view_all"):
+		case caller.Has(permGroupsViewAll):
 			sessions, err = s.repo.ListSessionsByAcademy(txCtx, academyID)
-		case caller.Has("sessions.conduct") || caller.Has("groups.view_own") && !slices.Contains(caller.Roles, "student"):
+		case (caller.Has(permSessionsConduct) || caller.Has(permGroupsViewOwn)) && slices.Contains(caller.Roles, roleStudent):
+			sessions, err = s.repo.ListSessionsByParticipant(txCtx, academyID, caller.UserID)
+		case caller.Has(permSessionsConduct) || caller.Has(permGroupsViewOwn):
 			sessions, err = s.repo.ListSessionsByTeacher(txCtx, academyID, caller.UserID)
 		default:
 			sessions, err = s.repo.ListSessionsByStudent(txCtx, academyID, caller.UserID)
@@ -226,7 +246,7 @@ func (s *Service) GetSession(ctx context.Context, academyID, sessionID uuid.UUID
 		return SessionDetailView{}, err
 	}
 
-	if !caller.Has("groups.view_all") && sess.TeacherID != caller.UserID {
+	if !caller.Has(permGroupsViewAll) && sess.TeacherID != caller.UserID {
 		isEnrolled := false
 		for _, a := range detail.Attendance {
 			if a.StudentID == caller.UserID.String() {
@@ -252,11 +272,11 @@ func (s *Service) MarkStudentAttendance(
 	var detail SessionDetailView
 	now := s.clock.Now().UTC()
 	if err := s.withinTx(ctx, func(txCtx context.Context) error {
-		sess, err := s.repo.GetSessionByID(txCtx, academyID, sessionID)
+		sess, err := s.repo.GetSessionByIDForUpdate(txCtx, academyID, sessionID)
 		if err != nil {
 			return err
 		}
-		if !caller.Has("groups.manage") && !(caller.Has("sessions.attendance") && sess.TeacherID == caller.UserID) {
+		if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsAttendance) && sess.TeacherID == caller.UserID) {
 			return domain.ErrForbiddenScope
 		}
 		if err := sess.ValidateAttendanceUpdate(status); err != nil {
@@ -279,6 +299,57 @@ func (s *Service) MarkStudentAttendance(
 	return detail, nil
 }
 
+func (s *Service) StartSession(ctx context.Context, academyID, sessionID uuid.UUID, caller CallerScope) (SessionView, error) {
+	return s.transitionSessionStatus(ctx, academyID, sessionID, caller, func(sess *domain.Session, now time.Time) error {
+		return sess.Start(now)
+	})
+}
+
+func (s *Service) CompleteSession(ctx context.Context, academyID, sessionID uuid.UUID, caller CallerScope) (SessionView, error) {
+	return s.transitionSessionStatus(ctx, academyID, sessionID, caller, func(sess *domain.Session, now time.Time) error {
+		return sess.Complete(now)
+	})
+}
+
+func (s *Service) transitionSessionStatus(
+	ctx context.Context,
+	academyID, sessionID uuid.UUID,
+	caller CallerScope,
+	apply func(*domain.Session, time.Time) error,
+) (SessionView, error) {
+	var (
+		sess *domain.Session
+		tz   string
+	)
+	now := s.clock.Now().UTC()
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		var err error
+		sess, err = s.repo.GetSessionByIDForUpdate(txCtx, academyID, sessionID)
+		if err != nil {
+			return err
+		}
+		if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsConduct) && sess.TeacherID == caller.UserID) {
+			return domain.ErrForbiddenScope
+		}
+		if err := apply(sess, now); err != nil {
+			return err
+		}
+		if err := s.repo.UpdateSessionStatus(txCtx, academyID, sessionID, sess.Status, now); err != nil {
+			return err
+		}
+		if s.outbox != nil {
+			if err := s.outbox.Append(txCtx, "teaching", sess.PullEvents()...); err != nil {
+				return err
+			}
+		}
+		tz, err = s.repo.GetUserTimezone(txCtx, academyID, caller.UserID)
+		return err
+	}); err != nil {
+		return SessionView{}, err
+	}
+	return toSessionView(sess, tz), nil
+}
+
 func (s *Service) CancelSession(ctx context.Context, academyID, sessionID uuid.UUID, caller CallerScope) (SessionView, error) {
 	var (
 		sess *domain.Session
@@ -287,11 +358,11 @@ func (s *Service) CancelSession(ctx context.Context, academyID, sessionID uuid.U
 	now := s.clock.Now().UTC()
 	if err := s.withinTx(ctx, func(txCtx context.Context) error {
 		var err error
-		sess, err = s.repo.GetSessionByID(txCtx, academyID, sessionID)
+		sess, err = s.repo.GetSessionByIDForUpdate(txCtx, academyID, sessionID)
 		if err != nil {
 			return err
 		}
-		if !caller.Has("groups.manage") && !(caller.Has("sessions.conduct") && sess.TeacherID == caller.UserID) {
+		if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsConduct) && sess.TeacherID == caller.UserID) {
 			return domain.ErrForbiddenScope
 		}
 		if err := sess.Cancel(now); err != nil {

@@ -30,19 +30,22 @@ const (
 )
 
 var (
-	ErrInvalidSessionWindow    = errors.New("session ends_at must be after starts_at and at most 8 hours")
-	ErrInvalidTimezone         = errors.New("invalid IANA timezone")
-	ErrInvalidAttendanceStatus = errors.New("attendance status must be scheduled, present, absent, or excused")
-	ErrSessionNotFound         = errors.New("session not found")
-	ErrSessionCancelled        = errors.New("cannot update attendance on a cancelled session")
-	ErrSessionAlreadyClosed    = errors.New("session is already completed or cancelled")
-	ErrTeacherOverlap          = errors.New("teacher already has a conflicting session in this time window")
-	ErrStudentOverlap          = errors.New("an enrolled student already has a conflicting session in this time window")
-	ErrAttendanceNotFound      = errors.New("student is not enrolled in this session")
-	ErrForbiddenScope          = errors.New("forbidden: session is outside your assigned scope")
-	ErrClassGroupInactive      = errors.New("cannot schedule session for an inactive class group")
-	ErrClassGroupNotFound      = errors.New("class group not found")
-	ErrDuplicateIdempotency    = errors.New("duplicate idempotency key")
+	ErrInvalidSessionWindow      = errors.New("session ends_at must be after starts_at and at most 8 hours")
+	ErrInvalidTimezone           = errors.New("invalid IANA timezone")
+	ErrInvalidAttendanceStatus   = errors.New("attendance status must be scheduled, present, absent, or excused")
+	ErrSessionNotFound           = errors.New("session not found")
+	ErrSessionCancelled          = errors.New("cannot update attendance on a cancelled session")
+	ErrSessionAlreadyClosed      = errors.New("session is already completed or cancelled")
+	ErrTeacherOverlap            = errors.New("teacher already has a conflicting session in this time window")
+	ErrStudentOverlap            = errors.New("an enrolled student already has a conflicting session in this time window")
+	ErrAttendanceNotFound        = errors.New("student is not enrolled in this session")
+	ErrForbiddenScope            = errors.New("forbidden: session is outside your assigned scope")
+	ErrClassGroupInactive        = errors.New("cannot schedule session for an inactive class group")
+	ErrClassGroupNotFound        = errors.New("class group not found")
+	ErrCorruptClassGroupSnapshot = errors.New("class group snapshot contains invalid identifiers")
+	ErrDuplicateIdempotency      = errors.New("duplicate idempotency key")
+	ErrIdempotencyConflict       = errors.New("idempotency key already used for a different session payload")
+	ErrInvalidSessionTransition  = errors.New("invalid session status transition")
 )
 
 // Session is a single scheduled live occurrence of a ClassGroup stored in UTC.
@@ -144,6 +147,37 @@ func (s *Session) ValidateAttendanceUpdate(status AttendanceStatus) error {
 	}
 }
 
+// MatchesIdempotencyInput reports whether an idempotent retry targets the same ClassGroup and UTC slot.
+func (s *Session) MatchesIdempotencyInput(classGroupID uuid.UUID, startsAt, endsAt time.Time) bool {
+	return s.ClassGroupID == classGroupID &&
+		s.StartsAt.Equal(startsAt.UTC()) &&
+		s.EndsAt.Equal(endsAt.UTC())
+}
+
+// Start transitions a scheduled Session to live.
+func (s *Session) Start(now time.Time) error {
+	if s.Status != SessionStatusScheduled {
+		return ErrInvalidSessionTransition
+	}
+	ts := now.UTC()
+	s.Status = SessionStatusLive
+	s.UpdatedAt = ts
+	s.events = append(s.events, NewSessionStarted(s.ID, s.AcademyID, s.ClassGroupID, ts))
+	return nil
+}
+
+// Complete transitions a live Session to completed.
+func (s *Session) Complete(now time.Time) error {
+	if s.Status != SessionStatusLive {
+		return ErrInvalidSessionTransition
+	}
+	ts := now.UTC()
+	s.Status = SessionStatusCompleted
+	s.UpdatedAt = ts
+	s.events = append(s.events, NewSessionCompleted(s.ID, s.AcademyID, s.ClassGroupID, ts))
+	return nil
+}
+
 // Cancel transitions a scheduled or live Session to cancelled.
 func (s *Session) Cancel(now time.Time) error {
 	if s.Status == SessionStatusCancelled || s.Status == SessionStatusCompleted {
@@ -166,12 +200,15 @@ func (s *Session) PullEvents() []event.Event {
 type Repository interface {
 	CreateSessionWithAttendance(ctx context.Context, sess *Session, studentIDs []uuid.UUID) error
 	GetSessionByID(ctx context.Context, academyID, sessionID uuid.UUID) (*Session, error)
+	GetSessionByIDForUpdate(ctx context.Context, academyID, sessionID uuid.UUID) (*Session, error)
 	GetSessionByIdempotencyKey(ctx context.Context, academyID uuid.UUID, key string) (*Session, error)
 	ListSessionsByAcademy(ctx context.Context, academyID uuid.UUID) ([]*Session, error)
 	ListSessionsByTeacher(ctx context.Context, academyID, teacherID uuid.UUID) ([]*Session, error)
 	ListSessionsByStudent(ctx context.Context, academyID, studentID uuid.UUID) ([]*Session, error)
+	ListSessionsByParticipant(ctx context.Context, academyID, userID uuid.UUID) ([]*Session, error)
 	ListSessionAttendance(ctx context.Context, academyID, sessionID uuid.UUID) ([]AttendanceRecord, error)
 	UpdateStudentAttendance(ctx context.Context, academyID, sessionID, studentID, markedBy uuid.UUID, status AttendanceStatus, notes string, markedAt time.Time) error
+	UpdateSessionStatus(ctx context.Context, academyID, sessionID uuid.UUID, status SessionStatus, updatedAt time.Time) error
 	CancelSession(ctx context.Context, academyID, sessionID uuid.UUID, updatedAt time.Time) error
 	GetUserTimezone(ctx context.Context, academyID, userID uuid.UUID) (string, error)
 	UpdateUserTimezone(ctx context.Context, academyID, userID uuid.UUID, tz string, updatedAt time.Time) error

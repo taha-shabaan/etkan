@@ -1,18 +1,23 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	academyapp "github.com/etkan/server/internal/modules/academy/app"
 	academycontracts "github.com/etkan/server/internal/modules/academy/contracts"
 	teachingapp "github.com/etkan/server/internal/modules/teaching/app"
 	"github.com/etkan/server/internal/platform/database"
+	"github.com/etkan/server/internal/platform/events/outbox"
 	"github.com/etkan/server/internal/platform/testkit"
 	"github.com/etkan/server/internal/shared/contracts/security"
+	"github.com/etkan/server/internal/shared/domain/event"
 	"github.com/google/uuid"
 )
 
@@ -333,5 +338,311 @@ func TestTeachingClassGroupsSessionsAttendanceAndGiST(t *testing.T) {
 	}
 	if outboxCount < 3 {
 		t.Fatalf("expected teaching outbox events persisted, got %d", outboxCount)
+	}
+}
+
+type failOnEventTypeOutbox struct {
+	outbox.Store
+	failType string
+}
+
+func (f *failOnEventTypeOutbox) Append(ctx context.Context, aggregateType string, events ...event.Event) error {
+	for _, evt := range events {
+		if evt != nil && evt.EventType() == f.failType {
+			return errors.New("simulated outbox failure")
+		}
+	}
+	return f.Store.Append(ctx, aggregateType, events...)
+}
+
+func TestTeachingReviewFindingsAndEdgeCases(t *testing.T) {
+	testDB := testkit.OpenTestDB(t)
+	pool := &database.Pool{Pool: testDB.Pool}
+	realOutbox := outbox.NewPostgresStore(pool)
+	flakyOutbox := &failOnEventTypeOutbox{Store: realOutbox, failType: "teaching.session.scheduled"}
+	application, srv, clk := newTestAppWithOutbox(t, pool, flakyOutbox)
+	client := srv.Client()
+
+	doReq := func(host, method, path, token, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Host = host
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	reg := doReq("etkan.com", http.MethodPost, "/api/v1/academies", "", `{"name":"Edge Academy","slug":"edge-ac"}`)
+	if reg.StatusCode != http.StatusCreated {
+		t.Fatalf("register academy: got %d", reg.StatusCode)
+	}
+	var ac academycontracts.AcademyView
+	if err := json.NewDecoder(reg.Body).Decode(&ac); err != nil {
+		t.Fatalf("decode academy: %v", err)
+	}
+	reg.Body.Close()
+	acID := uuid.MustParse(ac.ID)
+	host := "edge-ac.etkan.com"
+
+	// Standards #1: Facade returns contracts.ErrClassGroupNotFound on malformed IDs too.
+	if _, err := application.Academy.Facade().GetClassGroupSnapshot(t.Context(), "not-a-uuid", uuid.NewString()); !errors.Is(err, academycontracts.ErrClassGroupNotFound) {
+		t.Fatalf("expected contracts.ErrClassGroupNotFound for malformed academyID, got %v", err)
+	}
+	if _, err := application.Academy.Facade().GetClassGroupSnapshot(t.Context(), ac.ID, "not-a-uuid"); !errors.Is(err, academycontracts.ErrClassGroupNotFound) {
+		t.Fatalf("expected contracts.ErrClassGroupNotFound for malformed groupID, got %v", err)
+	}
+
+	seed := func(orgID uuid.UUID, email string, roles ...string) (uuid.UUID, string) {
+		t.Helper()
+		uid := uuid.New()
+		if _, err := pool.Exec(t.Context(), `INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1,$2,'h','U','T','active')`, uid, email); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+		if _, err := pool.Exec(t.Context(), `INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1,$2,'active')`, orgID, uid); err != nil {
+			t.Fatalf("insert membership: %v", err)
+		}
+		for _, role := range roles {
+			if err := application.Academy.AssignRoleByCode(t.Context(), orgID, uid, role); err != nil {
+				t.Fatalf("assign role %s: %v", role, err)
+			}
+		}
+		tok, err := application.TokenManager.IssueAccessToken(security.AccessTokenParams{UserID: uid, TenantID: orgID, UserType: "tenant_user"})
+		if err != nil {
+			t.Fatalf("issue token: %v", err)
+		}
+		return uid, tok
+	}
+
+	_, ownerTok := seed(acID, "owner@edge-ac.etkan.com", "owner")
+	teacherA, teacherATok := seed(acID, "ta@edge-ac.etkan.com", "teacher")
+	dualUser, dualTok := seed(acID, "dual@edge-ac.etkan.com", "teacher", "student")
+	student1, student1Tok := seed(acID, "s1@edge-ac.etkan.com", "student")
+
+	createGroup := func(name, subject string, teacher uuid.UUID, max int) academyapp.ClassGroupView {
+		r := doReq(host, http.MethodPost, "/api/v1/academy/class-groups", ownerTok, `{"name":"`+name+`","subject_code":"`+subject+`","teacher_id":"`+teacher.String()+`","max_students":`+string(rune('0'+max))+`}`)
+		defer r.Body.Close()
+		if r.StatusCode != http.StatusCreated {
+			t.Fatalf("create group %s: got %d", name, r.StatusCode)
+		}
+		var cg academyapp.ClassGroupView
+		if err := json.NewDecoder(r.Body).Decode(&cg); err != nil {
+			t.Fatalf("decode group: %v", err)
+		}
+		return cg
+	}
+	enroll := func(gid string, sid uuid.UUID) {
+		r := doReq(host, http.MethodPost, "/api/v1/academy/class-groups/"+gid+"/students", ownerTok, `{"student_id":"`+sid.String()+`"}`)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("enroll %s in %s: got %d", sid, gid, r.StatusCode)
+		}
+	}
+
+	cgA := createGroup("Group A", "quran", teacherA, 3)
+	cgDual := createGroup("Dual Group", "arabic", dualUser, 2)
+	enroll(cgA.ID, student1)
+	enroll(cgA.ID, dualUser) // dualUser is a student in Teacher A's group AND teaches cgDual!
+	enroll(cgDual.ID, student1)
+
+	// 1. Outbox failure rolls back session creation completely (zero orphan rows).
+	rbResp := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherATok, `{"class_group_id":"`+cgA.ID+`","starts_at":"2027-02-01T15:00:00Z","ends_at":"2027-02-01T16:00:00Z"}`)
+	rbResp.Body.Close()
+	if rbResp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when outbox fails, got %d", rbResp.StatusCode)
+	}
+	listAfterRB := doReq(host, http.MethodGet, "/api/v1/academy/teaching/sessions", ownerTok, "")
+	var rbList struct {
+		Sessions []teachingapp.SessionView `json:"sessions"`
+	}
+	if err := json.NewDecoder(listAfterRB.Body).Decode(&rbList); err != nil {
+		t.Fatalf("decode list after rollback: %v", err)
+	}
+	listAfterRB.Body.Close()
+	if len(rbList.Sessions) != 0 {
+		t.Fatalf("expected 0 orphan sessions after outbox rollback, got %d", len(rbList.Sessions))
+	}
+	flakyOutbox.failType = ""
+
+	// 2. Malformed JSON & invalid UUIDs return 400; student denied scheduling/attendance (403).
+	badJSON := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherATok, `{bad`)
+	badJSON.Body.Close()
+	if badJSON.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed JSON, got %d", badJSON.StatusCode)
+	}
+	badUUID := doReq(host, http.MethodGet, "/api/v1/academy/teaching/sessions/not-a-uuid", teacherATok, "")
+	badUUID.Body.Close()
+	if badUUID.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed session UUID, got %d", badUUID.StatusCode)
+	}
+	studentSched := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", student1Tok, `{"class_group_id":"`+cgA.ID+`","starts_at":"2027-02-01T15:00:00Z","ends_at":"2027-02-01T16:00:00Z"}`)
+	studentSched.Body.Close()
+	if studentSched.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected student schedule -> 403, got %d", studentSched.StatusCode)
+	}
+
+	// 3. Schedule Session A (with idem-edge) and verify mismatched payload returns 409.
+	sAResp := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherATok, `{"class_group_id":"`+cgA.ID+`","starts_at":"2027-02-01T15:00:00Z","ends_at":"2027-02-01T16:00:00Z","idempotency_key":"idem-edge"}`)
+	var sA teachingapp.SessionDetailView
+	if err := json.NewDecoder(sAResp.Body).Decode(&sA); err != nil {
+		t.Fatalf("decode sA: %v", err)
+	}
+	sAResp.Body.Close()
+	if sAResp.StatusCode != http.StatusCreated {
+		t.Fatalf("schedule sA: got %d", sAResp.StatusCode)
+	}
+	mismatch := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherATok, `{"class_group_id":"`+cgA.ID+`","starts_at":"2027-02-02T15:00:00Z","ends_at":"2027-02-02T16:00:00Z","idempotency_key":"idem-edge"}`)
+	mismatch.Body.Close()
+	if mismatch.StatusCode != http.StatusConflict {
+		t.Fatalf("expected mismatched idempotency payload -> 409, got %d", mismatch.StatusCode)
+	}
+
+	// Student denied marking attendance (403).
+	studentAtt := doReq(host, http.MethodPut, "/api/v1/academy/teaching/sessions/"+sA.ID+"/attendance/"+student1.String(), student1Tok, `{"status":"present"}`)
+	studentAtt.Body.Close()
+	if studentAtt.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected student mark attendance -> 403, got %d", studentAtt.StatusCode)
+	}
+
+	// 4. Lifecycle: start -> live -> attendance (clock-verified!) -> complete -> attendance blocked (409).
+	clk.Advance(15 * time.Minute)
+	expectedMarkedAt := clk.Now().UTC()
+
+	earlyComplete := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions/"+sA.ID+"/complete", teacherATok, "")
+	earlyComplete.Body.Close()
+	if earlyComplete.StatusCode != http.StatusConflict {
+		t.Fatalf("expected complete before start -> 409, got %d", earlyComplete.StatusCode)
+	}
+	startResp := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions/"+sA.ID+"/start", teacherATok, "")
+	var started teachingapp.SessionView
+	_ = json.NewDecoder(startResp.Body).Decode(&started)
+	startResp.Body.Close()
+	if startResp.StatusCode != http.StatusOK || started.Status != "live" {
+		t.Fatalf("expected start -> 200 live, got %d %q", startResp.StatusCode, started.Status)
+	}
+	repeatStart := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions/"+sA.ID+"/start", teacherATok, "")
+	repeatStart.Body.Close()
+	if repeatStart.StatusCode != http.StatusConflict {
+		t.Fatalf("expected repeat start -> 409, got %d", repeatStart.StatusCode)
+	}
+	markLive := doReq(host, http.MethodPut, "/api/v1/academy/teaching/sessions/"+sA.ID+"/attendance/"+student1.String(), teacherATok, `{"status":"present"}`)
+	var afterMark teachingapp.SessionDetailView
+	_ = json.NewDecoder(markLive.Body).Decode(&afterMark)
+	markLive.Body.Close()
+	if markLive.StatusCode != http.StatusOK {
+		t.Fatalf("mark attendance while live: got %d", markLive.StatusCode)
+	}
+	sawClock := false
+	for _, a := range afterMark.Attendance {
+		if a.StudentID == student1.String() && a.MarkedAt != nil && a.MarkedAt.UTC().Equal(expectedMarkedAt) {
+			sawClock = true
+		}
+	}
+	if !sawClock {
+		t.Fatalf("expected marked_at=%s from injected FakeClock, got %+v", expectedMarkedAt, afterMark.Attendance)
+	}
+	compResp := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions/"+sA.ID+"/complete", teacherATok, "")
+	var completed teachingapp.SessionView
+	_ = json.NewDecoder(compResp.Body).Decode(&completed)
+	compResp.Body.Close()
+	if compResp.StatusCode != http.StatusOK || completed.Status != "completed" {
+		t.Fatalf("expected complete -> 200 completed, got %d %q", compResp.StatusCode, completed.Status)
+	}
+	markClosed := doReq(host, http.MethodPut, "/api/v1/academy/teaching/sessions/"+sA.ID+"/attendance/"+dualUser.String(), teacherATok, `{"status":"absent"}`)
+	markClosed.Body.Close()
+	if markClosed.StatusCode != http.StatusConflict {
+		t.Fatalf("expected attendance on completed session -> 409, got %d", markClosed.StatusCode)
+	}
+
+	// 5. Dual-role (teacher + student) ListSessions returns BOTH taught and enrolled sessions.
+	sDualResp := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", dualTok, `{"class_group_id":"`+cgDual.ID+`","starts_at":"2027-02-03T15:00:00Z","ends_at":"2027-02-03T16:00:00Z"}`)
+	var sDual teachingapp.SessionDetailView
+	_ = json.NewDecoder(sDualResp.Body).Decode(&sDual)
+	sDualResp.Body.Close()
+	if sDualResp.StatusCode != http.StatusCreated {
+		t.Fatalf("schedule sDual: got %d", sDualResp.StatusCode)
+	}
+	dualListResp := doReq(host, http.MethodGet, "/api/v1/academy/teaching/sessions", dualTok, "")
+	var dualList struct {
+		Sessions []teachingapp.SessionView `json:"sessions"`
+	}
+	_ = json.NewDecoder(dualListResp.Body).Decode(&dualList)
+	dualListResp.Body.Close()
+	if len(dualList.Sessions) != 2 {
+		t.Fatalf("expected dual-role user to see both taught & enrolled sessions (2), got %d", len(dualList.Sessions))
+	}
+
+	// 6. Marking absent frees student slot; re-marking present after overlap fails with 409.
+	sSlotResp := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", teacherATok, `{"class_group_id":"`+cgA.ID+`","starts_at":"2027-02-04T15:00:00Z","ends_at":"2027-02-04T16:00:00Z"}`)
+	var sSlot teachingapp.SessionDetailView
+	_ = json.NewDecoder(sSlotResp.Body).Decode(&sSlot)
+	sSlotResp.Body.Close()
+	if sSlotResp.StatusCode != http.StatusCreated {
+		t.Fatalf("schedule sSlot: got %d", sSlotResp.StatusCode)
+	}
+	rAbs := doReq(host, http.MethodPut, "/api/v1/academy/teaching/sessions/"+sSlot.ID+"/attendance/"+student1.String(), teacherATok, `{"status":"absent"}`)
+	rAbs.Body.Close()
+	if rAbs.StatusCode != http.StatusOK {
+		t.Fatalf("mark absent: got %d", rAbs.StatusCode)
+	}
+	sOverlap := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions", dualTok, `{"class_group_id":"`+cgDual.ID+`","starts_at":"2027-02-04T15:00:00Z","ends_at":"2027-02-04T16:00:00Z"}`)
+	sOverlap.Body.Close()
+	if sOverlap.StatusCode != http.StatusCreated {
+		t.Fatalf("expected absent student free to book overlapping session, got %d", sOverlap.StatusCode)
+	}
+	revertPresent := doReq(host, http.MethodPut, "/api/v1/academy/teaching/sessions/"+sSlot.ID+"/attendance/"+student1.String(), teacherATok, `{"status":"present"}`)
+	revertPresent.Body.Close()
+	if revertPresent.StatusCode != http.StatusConflict {
+		t.Fatalf("expected reverting absent->present over overlap -> 409, got %d", revertPresent.StatusCode)
+	}
+
+	// 7. Concurrent CancelSession vs MarkStudentAttendance (FOR UPDATE): never leaves present inside cancelled session.
+	var raceWG sync.WaitGroup
+	raceGate := make(chan struct{})
+	raceWG.Add(2)
+	go func() {
+		defer raceWG.Done()
+		<-raceGate
+		r := doReq(host, http.MethodPost, "/api/v1/academy/teaching/sessions/"+sSlot.ID+"/cancel", teacherATok, "")
+		r.Body.Close()
+	}()
+	go func() {
+		defer raceWG.Done()
+		<-raceGate
+		r := doReq(host, http.MethodPut, "/api/v1/academy/teaching/sessions/"+sSlot.ID+"/attendance/"+dualUser.String(), teacherATok, `{"status":"present"}`)
+		r.Body.Close()
+	}()
+	close(raceGate)
+	raceWG.Wait()
+	finalResp := doReq(host, http.MethodGet, "/api/v1/academy/teaching/sessions/"+sSlot.ID, teacherATok, "")
+	var finalView teachingapp.SessionDetailView
+	_ = json.NewDecoder(finalResp.Body).Decode(&finalView)
+	finalResp.Body.Close()
+	if finalView.Status == "cancelled" {
+		for _, a := range finalView.Attendance {
+			if a.Status == "present" {
+				t.Fatalf("race bug: attendance row %s left present inside cancelled session", a.StudentID)
+			}
+		}
+	}
+
+	// 8. Composite FK on marked_by rejects foreign-Academy user IDs at PostgreSQL level.
+	regOther := doReq("etkan.com", http.MethodPost, "/api/v1/academies", "", `{"name":"Foreign Academy","slug":"foreign-ac"}`)
+	var acOther academycontracts.AcademyView
+	_ = json.NewDecoder(regOther.Body).Decode(&acOther)
+	regOther.Body.Close()
+	foreignUser, _ := seed(uuid.MustParse(acOther.ID), "foreign@foreign-ac.etkan.com", "owner")
+	if _, err := pool.Exec(t.Context(), `UPDATE teaching_session_attendance SET marked_by = $1 WHERE org_id = $2 AND session_id = $3 AND student_id = $4`, foreignUser, acID, uuid.MustParse(sA.ID), student1); err == nil {
+		t.Fatalf("expected composite FK on (org_id, marked_by) to reject foreign-Academy user")
 	}
 }

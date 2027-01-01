@@ -51,8 +51,8 @@ func (r *Repository) CreateSessionWithAttendance(ctx context.Context, sess *doma
 			OrgID:     sess.AcademyID,
 			SessionID: sess.ID,
 			StudentID: sid,
-			Column4:   sess.StartsAt,
-			Column5:   sess.EndsAt,
+			StartsAt:  sess.StartsAt,
+			EndsAt:    sess.EndsAt,
 			Status:    string(domain.AttendanceScheduled),
 			Notes:     "",
 			MarkedBy:  nil,
@@ -84,6 +84,20 @@ func mapPgConstraintError(err error) error {
 
 func (r *Repository) GetSessionByID(ctx context.Context, academyID, sessionID uuid.UUID) (*domain.Session, error) {
 	row, err := r.q.GetSessionByID(ctx, sqlcgen.GetSessionByIDParams{
+		OrgID: academyID,
+		ID:    sessionID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrSessionNotFound
+		}
+		return nil, err
+	}
+	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
+}
+
+func (r *Repository) GetSessionByIDForUpdate(ctx context.Context, academyID, sessionID uuid.UUID) (*domain.Session, error) {
+	row, err := r.q.GetSessionByIDForUpdate(ctx, sqlcgen.GetSessionByIDForUpdateParams{
 		OrgID: academyID,
 		ID:    sessionID,
 	})
@@ -152,6 +166,21 @@ func (r *Repository) ListSessionsByStudent(ctx context.Context, academyID, stude
 	return out, nil
 }
 
+func (r *Repository) ListSessionsByParticipant(ctx context.Context, academyID, userID uuid.UUID) ([]*domain.Session, error) {
+	rows, err := r.q.ListSessionsByParticipant(ctx, sqlcgen.ListSessionsByParticipantParams{
+		OrgID:     academyID,
+		TeacherID: userID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*domain.Session, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
+	}
+	return out, nil
+}
+
 func (r *Repository) ListSessionAttendance(ctx context.Context, academyID, sessionID uuid.UUID) ([]domain.AttendanceRecord, error) {
 	rows, err := r.q.ListSessionAttendance(ctx, sqlcgen.ListSessionAttendanceParams{
 		OrgID:     academyID,
@@ -190,6 +219,22 @@ func (r *Repository) UpdateStudentAttendance(ctx context.Context, academyID, ses
 	}
 	if rows == 0 {
 		return domain.ErrAttendanceNotFound
+	}
+	return nil
+}
+
+func (r *Repository) UpdateSessionStatus(ctx context.Context, academyID, sessionID uuid.UUID, status domain.SessionStatus, updatedAt time.Time) error {
+	rows, err := r.q.UpdateSessionStatus(ctx, sqlcgen.UpdateSessionStatusParams{
+		OrgID:     academyID,
+		ID:        sessionID,
+		Status:    string(status),
+		UpdatedAt: updatedAt.UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return domain.ErrSessionNotFound
 	}
 	return nil
 }

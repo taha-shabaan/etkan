@@ -9,6 +9,8 @@ import (
 
 const (
 	EventTypeSessionScheduled = "teaching.session.scheduled"
+	EventTypeSessionStarted   = "teaching.session.started"
+	EventTypeSessionCompleted = "teaching.session.completed"
 	EventTypeSessionCancelled = "teaching.session.cancelled"
 	EventTypeAttendanceMarked = "teaching.attendance.marked"
 )
@@ -33,6 +35,24 @@ func NewSessionScheduled(academyID, sessionID, groupID, teacherID uuid.UUID, sta
 		StartsAt:     startsAt.UTC(),
 		EndsAt:       endsAt.UTC(),
 	}
+}
+
+type SessionStatusChanged struct {
+	event.Base
+	SessionID    uuid.UUID `json:"session_id"`
+	ClassGroupID uuid.UUID `json:"class_group_id"`
+}
+
+func NewSessionStarted(sessionID, academyID, groupID uuid.UUID, now time.Time) SessionStatusChanged {
+	base := event.NewBase(EventTypeSessionStarted, sessionID, academyID)
+	base.Timestamp = now.UTC()
+	return SessionStatusChanged{Base: base, SessionID: sessionID, ClassGroupID: groupID}
+}
+
+func NewSessionCompleted(sessionID, academyID, groupID uuid.UUID, now time.Time) SessionStatusChanged {
+	base := event.NewBase(EventTypeSessionCompleted, sessionID, academyID)
+	base.Timestamp = now.UTC()
+	return SessionStatusChanged{Base: base, SessionID: sessionID, ClassGroupID: groupID}
 }
 
 type SessionCancelled struct {

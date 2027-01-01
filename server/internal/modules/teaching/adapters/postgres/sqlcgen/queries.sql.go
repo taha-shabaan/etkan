@@ -72,6 +72,51 @@ func (q *Queries) GetSessionByID(ctx context.Context, arg GetSessionByIDParams) 
 	return i, err
 }
 
+const getSessionByIDForUpdate = `-- name: GetSessionByIDForUpdate :one
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+FROM teaching_sessions
+WHERE org_id = $1 AND id = $2
+FOR UPDATE
+`
+
+type GetSessionByIDForUpdateParams struct {
+	OrgID uuid.UUID
+	ID    uuid.UUID
+}
+
+type GetSessionByIDForUpdateRow struct {
+	ID             uuid.UUID
+	OrgID          uuid.UUID
+	ClassGroupID   uuid.UUID
+	TeacherID      uuid.UUID
+	StartsAt       time.Time
+	EndsAt         time.Time
+	Status         string
+	MeetingUrl     string
+	IdempotencyKey *string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) GetSessionByIDForUpdate(ctx context.Context, arg GetSessionByIDForUpdateParams) (GetSessionByIDForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getSessionByIDForUpdate, arg.OrgID, arg.ID)
+	var i GetSessionByIDForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.ClassGroupID,
+		&i.TeacherID,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.Status,
+		&i.MeetingUrl,
+		&i.IdempotencyKey,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getSessionByIdempotencyKey = `-- name: GetSessionByIdempotencyKey :one
 SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
 FROM teaching_sessions
@@ -172,15 +217,24 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 
 const insertSessionAttendance = `-- name: InsertSessionAttendance :exec
 INSERT INTO teaching_session_attendance (org_id, session_id, student_id, slot, status, notes, marked_by, marked_at)
-VALUES ($1, $2, $3, tstzrange($4::timestamptz, $5::timestamptz, '[)'), $6, $7, $8, $9)
+VALUES (
+  $1,
+  $2,
+  $3,
+  tstzrange($4::timestamptz, $5::timestamptz, '[)'),
+  $6,
+  $7,
+  $8,
+  $9
+)
 `
 
 type InsertSessionAttendanceParams struct {
 	OrgID     uuid.UUID
 	SessionID uuid.UUID
 	StudentID uuid.UUID
-	Column4   time.Time
-	Column5   time.Time
+	StartsAt  time.Time
+	EndsAt    time.Time
 	Status    string
 	Notes     string
 	MarkedBy  *uuid.UUID
@@ -192,8 +246,8 @@ func (q *Queries) InsertSessionAttendance(ctx context.Context, arg InsertSession
 		arg.OrgID,
 		arg.SessionID,
 		arg.StudentID,
-		arg.Column4,
-		arg.Column5,
+		arg.StartsAt,
+		arg.EndsAt,
 		arg.Status,
 		arg.Notes,
 		arg.MarkedBy,
@@ -282,6 +336,66 @@ func (q *Queries) ListSessionsByAcademy(ctx context.Context, orgID uuid.UUID) ([
 	items := []ListSessionsByAcademyRow{}
 	for rows.Next() {
 		var i ListSessionsByAcademyRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.ClassGroupID,
+			&i.TeacherID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.Status,
+			&i.MeetingUrl,
+			&i.IdempotencyKey,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionsByParticipant = `-- name: ListSessionsByParticipant :many
+SELECT DISTINCT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.idempotency_key, ts.created_at, ts.updated_at
+FROM teaching_sessions ts
+LEFT JOIN teaching_session_attendance tsa
+  ON tsa.org_id = ts.org_id AND tsa.session_id = ts.id
+WHERE ts.org_id = $1 AND (ts.teacher_id = $2 OR tsa.student_id = $2)
+ORDER BY ts.starts_at ASC
+`
+
+type ListSessionsByParticipantParams struct {
+	OrgID     uuid.UUID
+	TeacherID uuid.UUID
+}
+
+type ListSessionsByParticipantRow struct {
+	ID             uuid.UUID
+	OrgID          uuid.UUID
+	ClassGroupID   uuid.UUID
+	TeacherID      uuid.UUID
+	StartsAt       time.Time
+	EndsAt         time.Time
+	Status         string
+	MeetingUrl     string
+	IdempotencyKey *string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) ListSessionsByParticipant(ctx context.Context, arg ListSessionsByParticipantParams) ([]ListSessionsByParticipantRow, error) {
+	rows, err := q.db.Query(ctx, listSessionsByParticipant, arg.OrgID, arg.TeacherID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSessionsByParticipantRow{}
+	for rows.Next() {
+		var i ListSessionsByParticipantRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.OrgID,

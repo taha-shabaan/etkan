@@ -20,6 +20,8 @@ type UseCases interface {
 	ListSessions(ctx context.Context, academyID uuid.UUID, caller app.CallerScope) ([]app.SessionView, error)
 	GetSession(ctx context.Context, academyID, sessionID uuid.UUID, caller app.CallerScope) (app.SessionDetailView, error)
 	MarkStudentAttendance(ctx context.Context, academyID, sessionID, studentID uuid.UUID, status domain.AttendanceStatus, notes string, caller app.CallerScope) (app.SessionDetailView, error)
+	StartSession(ctx context.Context, academyID, sessionID uuid.UUID, caller app.CallerScope) (app.SessionView, error)
+	CompleteSession(ctx context.Context, academyID, sessionID uuid.UUID, caller app.CallerScope) (app.SessionView, error)
 	CancelSession(ctx context.Context, academyID, sessionID uuid.UUID, caller app.CallerScope) (app.SessionView, error)
 	UpdateTimezone(ctx context.Context, academyID, userID uuid.UUID, rawTZ string) (string, error)
 }
@@ -55,6 +57,8 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	teaching.GET("/sessions", h.listSessions)
 	teaching.GET("/sessions/:sessionId", h.getSession)
 	teaching.PUT("/sessions/:sessionId/attendance/:studentId", h.markAttendance)
+	teaching.POST("/sessions/:sessionId/start", h.startSession)
+	teaching.POST("/sessions/:sessionId/complete", h.completeSession)
 	teaching.POST("/sessions/:sessionId/cancel", h.cancelSession)
 	teaching.PATCH("/timezone", h.updateTimezone)
 }
@@ -148,14 +152,22 @@ func (h *Handler) listSessions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"sessions": sessions})
 }
 
+func parseSessionIDParam(c *gin.Context) (uuid.UUID, bool) {
+	sessionID, err := uuid.Parse(c.Param("sessionId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
+		return uuid.Nil, false
+	}
+	return sessionID, true
+}
+
 func (h *Handler) getSession(c *gin.Context) {
 	academyID, caller, ok := requireTeachingContext(c)
 	if !ok {
 		return
 	}
-	sessionID, err := uuid.Parse(c.Param("sessionId"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
+	sessionID, ok := parseSessionIDParam(c)
+	if !ok {
 		return
 	}
 	view, err := h.svc.GetSession(c.Request.Context(), academyID, sessionID, caller)
@@ -176,9 +188,8 @@ func (h *Handler) markAttendance(c *gin.Context) {
 	if !ok {
 		return
 	}
-	sessionID, err := uuid.Parse(c.Param("sessionId"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
+	sessionID, ok := parseSessionIDParam(c)
+	if !ok {
 		return
 	}
 	studentID, err := uuid.Parse(c.Param("studentId"))
@@ -207,14 +218,47 @@ func (h *Handler) markAttendance(c *gin.Context) {
 	c.JSON(http.StatusOK, view)
 }
 
+func (h *Handler) startSession(c *gin.Context) {
+	academyID, caller, ok := requireTeachingContext(c)
+	if !ok {
+		return
+	}
+	sessionID, ok := parseSessionIDParam(c)
+	if !ok {
+		return
+	}
+	view, err := h.svc.StartSession(c.Request.Context(), academyID, sessionID, caller)
+	if err != nil {
+		handleTeachingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+func (h *Handler) completeSession(c *gin.Context) {
+	academyID, caller, ok := requireTeachingContext(c)
+	if !ok {
+		return
+	}
+	sessionID, ok := parseSessionIDParam(c)
+	if !ok {
+		return
+	}
+	view, err := h.svc.CompleteSession(c.Request.Context(), academyID, sessionID, caller)
+	if err != nil {
+		handleTeachingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
 func (h *Handler) cancelSession(c *gin.Context) {
 	academyID, caller, ok := requireTeachingContext(c)
 	if !ok {
 		return
 	}
-	sessionID, err := uuid.Parse(c.Param("sessionId"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
+	sessionID, ok := parseSessionIDParam(c)
+	if !ok {
 		return
 	}
 	view, err := h.svc.CancelSession(c.Request.Context(), academyID, sessionID, caller)
@@ -263,6 +307,9 @@ func handleTeachingError(c *gin.Context, err error) {
 		errors.Is(err, domain.ErrStudentOverlap),
 		errors.Is(err, domain.ErrSessionCancelled),
 		errors.Is(err, domain.ErrSessionAlreadyClosed),
+		errors.Is(err, domain.ErrInvalidSessionTransition),
+		errors.Is(err, domain.ErrDuplicateIdempotency),
+		errors.Is(err, domain.ErrIdempotencyConflict),
 		errors.Is(err, domain.ErrClassGroupInactive):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	default:

@@ -127,14 +127,14 @@ func (s *Service) ResolveSlug(ctx context.Context, rawSlug string) (contracts.Ac
 func (s *Service) GetClassGroupSnapshot(ctx context.Context, academyID, groupID string) (contracts.ClassGroupSnapshot, error) {
 	acUUID, err := uuid.Parse(strings.TrimSpace(academyID))
 	if err != nil {
-		return contracts.ClassGroupSnapshot{}, domain.ErrClassGroupNotFound
+		return contracts.ClassGroupSnapshot{}, contracts.ErrClassGroupNotFound
 	}
 	cgUUID, err := uuid.Parse(strings.TrimSpace(groupID))
 	if err != nil {
-		return contracts.ClassGroupSnapshot{}, domain.ErrClassGroupNotFound
+		return contracts.ClassGroupSnapshot{}, contracts.ErrClassGroupNotFound
 	}
 	if s.rosterRepo == nil {
-		return contracts.ClassGroupSnapshot{}, domain.ErrClassGroupNotFound
+		return contracts.ClassGroupSnapshot{}, contracts.ErrClassGroupNotFound
 	}
 	var snap contracts.ClassGroupSnapshot
 	scopedCtx := tenant.WithTenantID(ctx, acUUID.String())
