@@ -302,6 +302,65 @@ export async function apiFetch<T>(
   return (json ?? {}) as T;
 }
 
+export interface SurahRange {
+  surah: number;
+  from_ayah: number;
+  to_ayah: number;
+}
+
+export interface QuranRecitationPayload {
+  track_mode: "memorization" | "noorani_qaida" | "noor_al_bayan";
+  new_memorization?: SurahRange;
+  recent_review?: SurahRange;
+  old_review?: SurahRange;
+  reading_lesson?: string;
+  tajweed_notes?: string;
+}
+
+export interface ArabicVocabItem {
+  word: string;
+  meaning: string;
+  mastered: boolean;
+}
+
+export interface ArabicProgressPayload {
+  level_name: string;
+  unit_name: string;
+  lesson_name: string;
+  reading_score?: number;
+  listening_score?: number;
+  speaking_score?: number;
+  writing_score?: number;
+  vocab_items?: ArabicVocabItem[];
+  grammar_rule?: string;
+}
+
+export interface SubjectView {
+  code: string;
+  name_ar: string;
+  name_en: string;
+  is_active: boolean;
+  sort_order: number;
+}
+
+export interface ProgressLogView {
+  id: string;
+  academy_id: string;
+  subject_code: string;
+  track_id?: string;
+  class_group_id?: string;
+  session_id?: string;
+  assignment_id?: string;
+  student_id: string;
+  teacher_id: string;
+  evaluation_rating?: number;
+  notes: string;
+  voice_note_ref?: string;
+  logged_at: string;
+  created_at: string;
+  extension?: QuranRecitationPayload | ArabicProgressPayload | Record<string, unknown>;
+}
+
 export const api = {
   getCurrentAcademy: (slug?: string | null, locale?: "ar" | "en") =>
     apiFetch<{ academy: AcademyView; request_locale: "ar" | "en"; direction: "rtl" | "ltr" }>(
@@ -638,6 +697,45 @@ export const api = {
         body: form,
         academySlug: slug,
       }
+    );
+  },
+
+  listSubjects: (slug?: string | null) =>
+    apiFetch<{ subjects: SubjectView[] }>("/academy/curriculum/subjects", {
+      academySlug: slug,
+    }),
+
+  logCurriculumProgress: (
+    input: {
+      subject_code: string;
+      student_id: string;
+      class_group_id?: string;
+      session_id?: string;
+      evaluation_rating?: number;
+      notes?: string;
+      voice_note_ref?: string;
+      extension: QuranRecitationPayload | ArabicProgressPayload | Record<string, unknown>;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<ProgressLogView>("/academy/curriculum/progress-logs", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  listCurriculumProgress: (
+    params: { student_id?: string; subject_code?: string; limit?: number } = {},
+    slug?: string | null
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.student_id) qs.set("student_id", params.student_id);
+    if (params.subject_code) qs.set("subject_code", params.subject_code);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ progress_logs: ProgressLogView[] }>(
+      `/academy/curriculum/progress-logs${suffix}`,
+      { academySlug: slug }
     );
   },
 };

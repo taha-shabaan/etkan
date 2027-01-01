@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useSession } from "@/components/auth/useSession";
+import { ProgressLogComposer } from "@/components/curriculum/ProgressLogComposer";
 import { LiveSessionsPanel } from "@/components/teaching/LiveSessionsPanel";
 import { MeetingConnectionsCard } from "@/components/teaching/MeetingConnectionsCard";
 import {
@@ -299,13 +300,23 @@ export function TeacherPortal() {
 
           {/* SECTION 1: Live Sessions + Attendance (real API when authenticated, demo prototype otherwise) */}
           {section === "sessions" && isLive && (
-            <LiveSessionsPanel
-              slug={session.slug}
-              canSchedule={canScheduleLive}
-              canMarkAttendance={canMarkAttendanceLive}
-              heading="حصصي اليوم"
-              subtitle="افتح رابط الحصة، بدّل المنطقة الزمنية (DST)، وسجّل الحضور لكل طالب بشكل مستقل"
-            />
+            <div className="space-y-6">
+              <LiveSessionsPanel
+                slug={session.slug}
+                canSchedule={canScheduleLive}
+                canMarkAttendance={canMarkAttendanceLive}
+                heading="حصصي اليوم"
+                subtitle="افتح رابط الحصة، بدّل المنطقة الزمنية (DST)، وسجّل الحضور لكل طالب بشكل مستقل"
+              />
+              <ProgressLogComposer
+                slug={session.slug}
+                canLog={
+                  session.hasPermission("logs.recitation") ||
+                  session.hasPermission("sessions.conduct") ||
+                  session.hasPermission("groups.manage")
+                }
+              />
+            </div>
           )}
 
           {section === "sessions" && !isLive && (

@@ -20,4 +20,9 @@ export const queryKeys = {
     ["communication", "conversations", slug ?? "default", scope] as const,
   chatMessages: (slug: string | null, conversationId: string) =>
     ["communication", "messages", slug ?? "default", conversationId] as const,
+  subjects: (slug: string | null) =>
+    ["curriculum", "subjects", slug ?? "default"] as const,
+  progressLogsPrefix: ["curriculum", "progressLogs"] as const,
+  progressLogs: (slug: string | null, studentId?: string, subjectCode?: string) =>
+    ["curriculum", "progressLogs", slug ?? "default", studentId ?? "all", subjectCode ?? "all"] as const,
 };
