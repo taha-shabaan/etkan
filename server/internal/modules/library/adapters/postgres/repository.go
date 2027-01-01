@@ -81,15 +81,15 @@ func (r *Repository) ListItems(ctx context.Context, filter domain.ListFilter) ([
 	return out, nil
 }
 
-func (r *Repository) UpdateAcademyItem(ctx context.Context, academyID, itemID uuid.UUID, title, description, articleBody, subjectCode, audience string, updatedAt time.Time) (*domain.Item, error) {
+func (r *Repository) UpdateAcademyItem(ctx context.Context, academyID, itemID uuid.UUID, patch domain.UpdateItemPatch, updatedAt time.Time) (*domain.Item, error) {
 	row, err := r.q.UpdateAcademyLibraryItem(ctx, sqlcgen.UpdateAcademyLibraryItemParams{
 		OrgID:       &academyID,
 		ID:          itemID,
-		Title:       title,
-		Description: description,
-		ArticleBody: articleBody,
-		SubjectCode: subjectCode,
-		Audience:    audience,
+		Title:       patch.Title,
+		Description: patch.Description,
+		ArticleBody: patch.ArticleBody,
+		SubjectCode: patch.SubjectCode,
+		Audience:    patch.Audience,
 		UpdatedAt:   updatedAt.UTC(),
 	})
 	if err != nil {

@@ -242,10 +242,10 @@ func TestLibraryDualScopeIsolationAudienceQuotaAndPermissions(t *testing.T) {
 		t.Fatalf("expected 201 pdf upload (60 bytes) with presigned download URL, got status=%d %+v", okPDF.StatusCode, pdfItem)
 	}
 
-	// Content-type filter returns only book_pdf items.
+	// Content-type filter returns only book_pdf items AND includes presigned download URLs in list view!
 	booksOnly := listItems(hostA, ownerATok, "?content_type=book_pdf")
-	if len(booksOnly) != 1 || booksOnly[0].ID != pdfItem.ID {
-		t.Fatalf("expected 1 book_pdf item, got %+v", booksOnly)
+	if len(booksOnly) != 1 || booksOnly[0].ID != pdfItem.ID || !strings.HasPrefix(booksOnly[0].FileURL, "memory://presign-get/documents/") {
+		t.Fatalf("expected 1 book_pdf item with presigned URL in list view, got %+v", booksOnly)
 	}
 
 	// GET /items/:id returns a presigned download URL for authorized Academy A member.
@@ -298,6 +298,24 @@ func TestLibraryDualScopeIsolationAudienceQuotaAndPermissions(t *testing.T) {
 	if r := doReq(hostA, http.MethodPatch, "/api/v1/academy/library/items/01950000-0000-7000-8000-000000001001", ownerATok, `{"subject_code":"quran","title":"edit platform"}`); r.StatusCode != http.StatusNotFound {
 		r.Body.Close()
 		t.Fatalf("expected editing platform item -> 404, got %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(hostA, http.MethodPatch, "/api/v1/academy/library/items/"+allItem.ID.String(), ownerATok, `{"subject_code":"quran","audience":"all_members","title":"ملخص بلا نص","article_body":"   "}`); r.StatusCode != http.StatusBadRequest {
+		r.Body.Close()
+		t.Fatalf("expected clearing article_body on article -> 400, got %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(hostA, http.MethodDelete, "/api/v1/academy/library/items/"+allItem.ID.String(), studentATok, ""); r.StatusCode != http.StatusForbidden {
+		r.Body.Close()
+		t.Fatalf("expected student DELETE -> 403, got %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(hostB, http.MethodDelete, "/api/v1/academy/library/items/"+allItem.ID.String(), ownerBTok, ""); r.StatusCode != http.StatusNotFound {
+		r.Body.Close()
+		t.Fatalf("expected cross-tenant DELETE -> 404, got %d", r.StatusCode)
 	} else {
 		r.Body.Close()
 	}

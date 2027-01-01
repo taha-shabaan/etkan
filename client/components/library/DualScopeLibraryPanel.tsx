@@ -21,6 +21,8 @@ export function DualScopeLibraryPanel({
   const [scope, setScope] = useState<"" | "platform" | "academy">("");
   const [subject, setSubject] = useState<"" | "quran" | "arabic">("");
   const [contentType, setContentType] = useState<"" | "book_pdf" | "article">("");
+  const [publishMode, setPublishMode] = useState<"article" | "book_pdf">("article");
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [articleBody, setArticleBody] = useState("");
   const [publishSubject, setPublishSubject] = useState<"quran" | "arabic">("quran");
@@ -47,8 +49,19 @@ export function DualScopeLibraryPanel({
   });
 
   const publishMutation = useMutation({
-    mutationFn: () =>
-      api.publishLibraryArticle(
+    mutationFn: () => {
+      if (publishMode === "book_pdf" && pdfFile) {
+        return api.uploadLibraryBookPDF(
+          {
+            subject_code: publishSubject,
+            audience,
+            title: title.trim(),
+            file: pdfFile,
+          },
+          slug
+        );
+      }
+      return api.publishLibraryArticle(
         {
           subject_code: publishSubject,
           audience,
@@ -56,10 +69,12 @@ export function DualScopeLibraryPanel({
           article_body: articleBody.trim(),
         },
         slug
-      ),
+      );
+    },
     onSuccess: (created) => {
       setTitle("");
       setArticleBody("");
+      setPdfFile(null);
       setNotice({ kind: "ok", text: `تم نشر «${created.title}» في مكتبة الأكاديمية.` });
       queryClient.invalidateQueries({ queryKey: ["library"] });
     },
@@ -136,20 +151,46 @@ export function DualScopeLibraryPanel({
           data-testid="library-publish-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!title.trim() || !articleBody.trim()) return;
+            if (!title.trim()) return;
+            if (publishMode === "article" && !articleBody.trim()) return;
+            if (publishMode === "book_pdf" && !pdfFile) return;
             publishMutation.mutate();
           }}
           className="rounded-xl border border-neutral-200/80 bg-white p-4 space-y-3 text-xs"
         >
-          <p className="text-sm font-semibold text-neutral-900">
-            نشر مقال في مكتبة الأكاديمية
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-neutral-900">
+              إضافة محتوى إلى مكتبة الأكاديمية
+            </p>
+            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-[#FAFAFA] p-0.5">
+              <button
+                type="button"
+                data-testid="library-mode-article"
+                onClick={() => setPublishMode("article")}
+                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                  publishMode === "article" ? "bg-emerald-600 text-white" : "text-neutral-600"
+                }`}
+              >
+                مقال
+              </button>
+              <button
+                type="button"
+                data-testid="library-mode-pdf"
+                onClick={() => setPublishMode("book_pdf")}
+                className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                  publishMode === "book_pdf" ? "bg-emerald-600 text-white" : "text-neutral-600"
+                }`}
+              >
+                كتاب PDF
+              </button>
+            </div>
+          </div>
           <div className="grid gap-2 md:grid-cols-3">
             <input
               data-testid="library-title-input"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="عنوان المقال"
+              placeholder={publishMode === "book_pdf" ? "عنوان الكتاب" : "عنوان المقال"}
               className="rounded-lg border border-neutral-200 px-3 py-2"
               required
             />
@@ -171,15 +212,26 @@ export function DualScopeLibraryPanel({
               <option value="teachers_only">للمعلمين فقط</option>
             </select>
           </div>
-          <textarea
-            data-testid="library-body-input"
-            value={articleBody}
-            onChange={(e) => setArticleBody(e.target.value)}
-            rows={2}
-            placeholder="محتوى المقال..."
-            className="w-full rounded-lg border border-neutral-200 px-3 py-2"
-            required
-          />
+          {publishMode === "article" ? (
+            <textarea
+              data-testid="library-body-input"
+              value={articleBody}
+              onChange={(e) => setArticleBody(e.target.value)}
+              rows={2}
+              placeholder="محتوى المقال..."
+              className="w-full rounded-lg border border-neutral-200 px-3 py-2"
+              required
+            />
+          ) : (
+            <input
+              data-testid="library-pdf-input"
+              type="file"
+              accept="application/pdf,.pdf"
+              onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+              className="block w-full rounded-lg border border-neutral-200 bg-[#FAFAFA] px-3 py-2 text-xs text-neutral-700"
+              required
+            />
+          )}
           <button
             type="submit"
             data-testid="library-publish-btn"

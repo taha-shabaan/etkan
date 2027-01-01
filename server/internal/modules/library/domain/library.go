@@ -122,11 +122,19 @@ type ListFilter struct {
 	Limit               int32
 }
 
+type UpdateItemPatch struct {
+	Title       string
+	Description string
+	ArticleBody string
+	SubjectCode string
+	Audience    string
+}
+
 type Repository interface {
 	CreateItem(ctx context.Context, item *Item) error
 	GetItemByID(ctx context.Context, academyID, itemID uuid.UUID) (*Item, error)
 	ListItems(ctx context.Context, filter ListFilter) ([]Item, error)
-	UpdateAcademyItem(ctx context.Context, academyID, itemID uuid.UUID, title, description, articleBody, subjectCode, audience string, updatedAt time.Time) (*Item, error)
+	UpdateAcademyItem(ctx context.Context, academyID, itemID uuid.UUID, patch UpdateItemPatch, updatedAt time.Time) (*Item, error)
 	DeleteAcademyItem(ctx context.Context, academyID, itemID uuid.UUID) (*Item, error)
 	LockAcademyStorage(ctx context.Context, academyID uuid.UUID) error
 	SumAcademyStorageBytes(ctx context.Context, academyID uuid.UUID) (int64, error)

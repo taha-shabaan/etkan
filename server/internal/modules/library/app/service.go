@@ -110,6 +110,37 @@ func (s *Service) quotaForPlan(plan string) int64 {
 	return domain.StorageQuotaBytesForPlan(plan)
 }
 
+func (s *Service) presignItemURL(ctx context.Context, item *domain.Item) error {
+	if item == nil || item.ContentType != domain.ContentBookPDF || item.FileKey == "" || s.storage == nil {
+		return nil
+	}
+	signed, err := s.storage.PresignDownload(ctx, storage.PresignDownloadInput{
+		Purpose: storage.PurposeDocuments,
+		Key:     item.FileKey,
+	})
+	if err != nil {
+		return err
+	}
+	item.FileURL = signed
+	return nil
+}
+
+func normalizeItemMeta(titleRaw, subjectRaw, audienceRaw string) (string, string, string, error) {
+	title := strings.TrimSpace(titleRaw)
+	if title == "" {
+		return "", "", "", domain.ErrInvalidTitle
+	}
+	subject := strings.ToLower(strings.TrimSpace(subjectRaw))
+	if subject == "" {
+		return "", "", "", domain.ErrInvalidSubject
+	}
+	audience, err := domain.NormalizeAudience(audienceRaw)
+	if err != nil {
+		return "", "", "", err
+	}
+	return title, subject, audience, nil
+}
+
 func (s *Service) ListItems(ctx context.Context, academyID uuid.UUID, q ListQueryInput, caller CallerScope) ([]domain.Item, error) {
 	if !caller.CanRead() {
 		return nil, domain.ErrForbiddenLibrary
@@ -138,6 +169,11 @@ func (s *Service) ListItems(ctx context.Context, academyID uuid.UUID, q ListQuer
 	}); err != nil {
 		return nil, err
 	}
+	for i := range out {
+		if err := s.presignItemURL(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
@@ -156,13 +192,8 @@ func (s *Service) GetItem(ctx context.Context, academyID, itemID uuid.UUID, call
 	if item.Audience == domain.AudienceTeachersOnly && !domain.CanViewTeachersOnly(caller.Roles, caller.Permissions) {
 		return domain.Item{}, domain.ErrForbiddenLibrary
 	}
-	if item.ContentType == domain.ContentBookPDF && item.FileKey != "" && s.storage != nil {
-		if signed, err := s.storage.PresignDownload(ctx, storage.PresignDownloadInput{
-			Purpose: storage.PurposeDocuments,
-			Key:     item.FileKey,
-		}); err == nil {
-			item.FileURL = signed
-		}
+	if err := s.presignItemURL(ctx, item); err != nil {
+		return domain.Item{}, err
 	}
 	return *item, nil
 }
@@ -171,21 +202,13 @@ func (s *Service) PublishArticle(ctx context.Context, academyID uuid.UUID, in Pu
 	if !caller.CanPublish() {
 		return domain.Item{}, domain.ErrForbiddenLibrary
 	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return domain.Item{}, domain.ErrInvalidTitle
-	}
-	subject := strings.ToLower(strings.TrimSpace(in.SubjectCode))
-	if subject == "" {
-		return domain.Item{}, domain.ErrInvalidSubject
+	title, subject, audience, err := normalizeItemMeta(in.Title, in.SubjectCode, in.Audience)
+	if err != nil {
+		return domain.Item{}, err
 	}
 	body := strings.TrimSpace(in.ArticleBody)
 	if body == "" {
 		return domain.Item{}, domain.ErrEmptyArticleBody
-	}
-	audience, err := domain.NormalizeAudience(in.Audience)
-	if err != nil {
-		return domain.Item{}, err
 	}
 
 	now := s.clock.Now().UTC()
@@ -217,15 +240,7 @@ func (s *Service) UploadBookPDF(ctx context.Context, academyID uuid.UUID, in Upl
 	if !caller.CanPublish() {
 		return domain.Item{}, domain.ErrForbiddenLibrary
 	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return domain.Item{}, domain.ErrInvalidTitle
-	}
-	subject := strings.ToLower(strings.TrimSpace(in.SubjectCode))
-	if subject == "" {
-		return domain.Item{}, domain.ErrInvalidSubject
-	}
-	audience, err := domain.NormalizeAudience(in.Audience)
+	title, subject, audience, err := normalizeItemMeta(in.Title, in.SubjectCode, in.Audience)
 	if err != nil {
 		return domain.Item{}, err
 	}
@@ -313,13 +328,8 @@ func (s *Service) UploadBookPDF(ctx context.Context, academyID uuid.UUID, in Upl
 		}
 		return domain.Item{}, err
 	}
-	if s.storage != nil && item.FileKey != "" {
-		if signed, err := s.storage.PresignDownload(ctx, storage.PresignDownloadInput{
-			Purpose: storage.PurposeDocuments,
-			Key:     item.FileKey,
-		}); err == nil {
-			item.FileURL = signed
-		}
+	if err := s.presignItemURL(ctx, &item); err != nil {
+		return domain.Item{}, err
 	}
 	return item, nil
 }
@@ -328,34 +338,45 @@ func (s *Service) UpdateAcademyItem(ctx context.Context, academyID, itemID uuid.
 	if !caller.CanPublish() {
 		return domain.Item{}, domain.ErrForbiddenLibrary
 	}
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return domain.Item{}, domain.ErrInvalidTitle
-	}
-	subject := strings.ToLower(strings.TrimSpace(in.SubjectCode))
-	if subject == "" {
-		return domain.Item{}, domain.ErrInvalidSubject
-	}
-	audience, err := domain.NormalizeAudience(in.Audience)
+	title, subject, audience, err := normalizeItemMeta(in.Title, in.SubjectCode, in.Audience)
 	if err != nil {
 		return domain.Item{}, err
 	}
 	var updated *domain.Item
 	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		existing, gErr := s.repo.GetItemByID(txCtx, academyID, itemID)
+		if gErr != nil {
+			return gErr
+		}
+		if existing.Scope != domain.ScopeAcademy {
+			return domain.ErrItemNotFound
+		}
+		body := strings.TrimSpace(in.ArticleBody)
+		if existing.ContentType == domain.ContentArticle && body == "" {
+			return domain.ErrEmptyArticleBody
+		}
+		if existing.ContentType == domain.ContentBookPDF {
+			body = ""
+		}
 		var uErr error
 		updated, uErr = s.repo.UpdateAcademyItem(
 			txCtx,
 			academyID,
 			itemID,
-			title,
-			strings.TrimSpace(in.Description),
-			strings.TrimSpace(in.ArticleBody),
-			subject,
-			audience,
+			domain.UpdateItemPatch{
+				Title:       title,
+				Description: strings.TrimSpace(in.Description),
+				ArticleBody: body,
+				SubjectCode: subject,
+				Audience:    audience,
+			},
 			s.clock.Now().UTC(),
 		)
 		return uErr
 	}); err != nil {
+		return domain.Item{}, err
+	}
+	if err := s.presignItemURL(ctx, updated); err != nil {
 		return domain.Item{}, err
 	}
 	return *updated, nil
