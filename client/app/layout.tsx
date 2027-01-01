@@ -32,24 +32,24 @@ export default function RootLayout({
         <header className="w-full py-4">
           <h1 className="text-2xl font-bold text-center">Etkan Acadamic</h1>
           <nav className="mt-2 flex justify-center space-x-4">
-            <a
+            <Link
               href="/"
               className="text-gray-700 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
             >
               Home
-            </a>
-            <a
+            </Link>
+            <Link
               href="/chat"
               className="text-gray-700 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
             >
               Chat
-            </a>
-            <a
+            </Link>
+            <Link
               href="/quran"
               className="text-gray-700 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
             >
               Quran
-            </a>
+            </Link>
             <Link href="/dashboard" className="text-gray-700 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white">
               Dashboard
             </Link>
