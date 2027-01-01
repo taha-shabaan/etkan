@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -175,12 +176,12 @@ func (s *Service) EnrollStudentInClassGroup(ctx context.Context, academyID, grou
 		return domain.ErrInvalidStudentID
 	}
 	return s.withinTx(ctx, func(txCtx context.Context) error {
-		cg, err := s.rosterRepo.GetClassGroupByID(txCtx, academyID, groupID)
+		cg, err := s.rosterRepo.GetClassGroupForUpdate(txCtx, academyID, groupID)
 		if err != nil {
 			return err
 		}
-		if cg.Status != domain.ClassGroupStatusActive {
-			return domain.ErrClassGroupArchived
+		if err := cg.CanEnroll(0); err != nil && errors.Is(err, domain.ErrClassGroupArchived) {
+			return err
 		}
 		student, err := s.rosterRepo.GetStudentByID(txCtx, academyID, studentID)
 		if err != nil {
@@ -200,17 +201,19 @@ func (s *Service) EnrollStudentInClassGroup(ctx context.Context, academyID, grou
 		if err != nil {
 			return err
 		}
-		if activeCount >= cg.MaxStudents {
-			return domain.ErrClassGroupFull
+		if err := cg.CanEnroll(activeCount); err != nil {
+			return err
 		}
 		return s.rosterRepo.EnrollStudent(txCtx, academyID, groupID, studentID, s.clock.Now().UTC())
 	})
 }
 
 func (s *Service) ListClassGroupStudentIDs(ctx context.Context, academyID, groupID uuid.UUID, caller CallerScope) ([]string, error) {
+	canAllGroups := caller.Has("groups.view_all")
+	canOwnGroups := canAllGroups || caller.Has("groups.view_own")
 	canAllStudents := caller.Has("students.view_all")
 	canOwnStudents := canAllStudents || caller.Has("students.view_own")
-	if !canOwnStudents {
+	if !canOwnGroups || !canOwnStudents {
 		return nil, domain.ErrForbiddenScope
 	}
 	var ids []uuid.UUID
@@ -219,7 +222,7 @@ func (s *Service) ListClassGroupStudentIDs(ctx context.Context, academyID, group
 		if err != nil {
 			return err
 		}
-		if !canAllStudents && cg.TeacherID != caller.UserID {
+		if (!canAllGroups && cg.TeacherID != caller.UserID) || (!canAllStudents && cg.TeacherID != caller.UserID) {
 			return domain.ErrForbiddenScope
 		}
 		ids, err = s.rosterRepo.ListGroupStudentIDs(txCtx, academyID, groupID)
@@ -361,8 +364,8 @@ func (s *Service) DeactivateTeacher(ctx context.Context, academyID, teacherID uu
 			}
 		}
 
-		wasActive := teacher.Status == "active"
-		if wasActive {
+		shouldDisable := teacher.Status != "disabled"
+		if shouldDisable {
 			if err := s.rosterRepo.DisableMembership(txCtx, academyID, teacherID); err != nil {
 				return err
 			}
@@ -371,7 +374,7 @@ func (s *Service) DeactivateTeacher(ctx context.Context, academyID, teacherID uu
 		if err != nil {
 			return err
 		}
-		if wasActive && s.outbox != nil {
+		if shouldDisable && s.outbox != nil {
 			evt := domain.NewTeacherDeactivated(academyID, teacherID, caller.UserID, len(activeGroups), s.clock.Now())
 			if err := s.outbox.Append(txCtx, "academy", evt); err != nil {
 				return err

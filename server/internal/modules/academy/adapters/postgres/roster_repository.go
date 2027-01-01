@@ -61,6 +61,20 @@ func (r *RosterRepository) GetClassGroupByID(ctx context.Context, academyID, gro
 	return toDomainClassGroup(row), nil
 }
 
+func (r *RosterRepository) GetClassGroupForUpdate(ctx context.Context, academyID, groupID uuid.UUID) (*domain.ClassGroup, error) {
+	row, err := r.q.GetClassGroupByIDForUpdate(ctx, sqlcgen.GetClassGroupByIDForUpdateParams{
+		OrgID: academyID,
+		ID:    groupID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrClassGroupNotFound
+		}
+		return nil, err
+	}
+	return toDomainClassGroup(row), nil
+}
+
 func (r *RosterRepository) ListClassGroupsByAcademy(ctx context.Context, academyID uuid.UUID) ([]*domain.ClassGroup, error) {
 	rows, err := r.q.ListClassGroupsByAcademy(ctx, academyID)
 	if err != nil {
@@ -239,9 +253,9 @@ func (r *RosterRepository) GetTeacherByID(ctx context.Context, academyID, teache
 
 func (r *RosterRepository) IsActiveMemberWithAnyRole(ctx context.Context, academyID, userID uuid.UUID, roleCodes []string) (bool, error) {
 	return r.q.MemberHasActiveRoleCode(ctx, sqlcgen.MemberHasActiveRoleCodeParams{
-		OrgID:   academyID,
-		UserID:  userID,
-		Column3: roleCodes,
+		OrgID:     academyID,
+		UserID:    userID,
+		RoleCodes: roleCodes,
 	})
 }
 

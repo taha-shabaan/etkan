@@ -16,6 +16,10 @@ func (h *Handler) mountRoster(scoped *gin.RouterGroup) {
 	roster := scoped.Group("")
 	if h.requireAuthMW != nil {
 		roster.Use(h.requireAuthMW)
+	} else {
+		roster.Use(func(c *gin.Context) {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "roster authentication is not configured"})
+		})
 	}
 
 	roster.POST("/class-groups", h.createClassGroup)

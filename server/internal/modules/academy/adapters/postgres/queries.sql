@@ -104,6 +104,12 @@ SELECT id, org_id, name, subject_code, teacher_id, max_students, status, created
 FROM academy_class_groups
 WHERE org_id = $1 AND id = $2;
 
+-- name: GetClassGroupByIDForUpdate :one
+SELECT id, org_id, name, subject_code, teacher_id, max_students, status, created_at, updated_at
+FROM academy_class_groups
+WHERE org_id = $1 AND id = $2
+FOR UPDATE;
+
 -- name: ListClassGroupsByAcademy :many
 SELECT id, org_id, name, subject_code, teacher_id, max_students, status, created_at, updated_at
 FROM academy_class_groups
@@ -196,10 +202,18 @@ WHERE om.org_id = $1
         JOIN academy_roles ar ON ar.id = amr.role_id AND ar.org_id = amr.org_id
         WHERE amr.org_id = om.org_id AND amr.user_id = om.user_id AND ar.code = 'owner'
       )
-      AND EXISTS (
-        SELECT 1
-        FROM academy_class_groups cg
-        WHERE cg.org_id = om.org_id AND cg.teacher_id = om.user_id
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM academy_class_groups cg
+          WHERE cg.org_id = om.org_id AND cg.teacher_id = om.user_id
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM academy_class_group_reassignments cgr
+          WHERE cgr.org_id = om.org_id
+            AND (cgr.previous_teacher_id = om.user_id OR cgr.new_teacher_id = om.user_id)
+        )
       )
     )
   )
@@ -234,7 +248,7 @@ SELECT EXISTS (
   WHERE om.org_id = $1
     AND om.user_id = $2
     AND om.status = 'active'
-    AND ar.code = ANY($3::text[])
+    AND ar.code = ANY(sqlc.arg(role_codes)::text[])
 );
 
 -- name: MemberIsActiveOwner :one

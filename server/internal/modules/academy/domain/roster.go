@@ -79,6 +79,17 @@ func NewClassGroup(academyID uuid.UUID, name, subjectCode string, teacherID uuid
 	}, nil
 }
 
+// CanEnroll enforces status and capacity invariants before enrolling another active student.
+func (cg *ClassGroup) CanEnroll(activeCount int) error {
+	if cg.Status != ClassGroupStatusActive {
+		return ErrClassGroupArchived
+	}
+	if activeCount >= cg.MaxStudents {
+		return ErrClassGroupFull
+	}
+	return nil
+}
+
 // ReassignTeacher transfers ownership of an active ClassGroup while producing an immutable audit record.
 func (cg *ClassGroup) ReassignTeacher(newTeacherID, actorID uuid.UUID, reason string, now time.Time) (ClassGroupReassignment, error) {
 	if cg.Status != ClassGroupStatusActive {
@@ -157,6 +168,7 @@ type StudentSummary struct {
 type RosterRepository interface {
 	CreateClassGroup(ctx context.Context, cg *ClassGroup) error
 	GetClassGroupByID(ctx context.Context, academyID, groupID uuid.UUID) (*ClassGroup, error)
+	GetClassGroupForUpdate(ctx context.Context, academyID, groupID uuid.UUID) (*ClassGroup, error)
 	ListClassGroupsByAcademy(ctx context.Context, academyID uuid.UUID) ([]*ClassGroup, error)
 	ListClassGroupsByTeacher(ctx context.Context, academyID, teacherID uuid.UUID) ([]*ClassGroup, error)
 	ListActiveClassGroupsByTeacher(ctx context.Context, academyID, teacherID uuid.UUID) ([]*ClassGroup, error)

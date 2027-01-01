@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -563,5 +564,273 @@ func TestReassignClassGroup_RollsBackWhenOutboxFails(t *testing.T) {
 	auditResp.Body.Close()
 	if auditResp.StatusCode != http.StatusOK || len(auditPayload.Reassignments) != 0 {
 		t.Fatalf("expected 0 reassignment rows after rollback, got status=%d len=%d", auditResp.StatusCode, len(auditPayload.Reassignments))
+	}
+}
+
+func TestRosterEdgeCasesConcurrencyPermissionsAndValidation(t *testing.T) {
+	testDB := testkit.OpenTestDB(t)
+	pool := &database.Pool{Pool: testDB.Pool}
+	application, srv, _ := newTestApp(t, pool)
+	client := srv.Client()
+
+	doReq := func(host, method, path, token, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Host = host
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	regA := doReq("etkan.com", http.MethodPost, "/api/v1/academies", "", `{"name":"Edge Academy A","slug":"edge-a"}`)
+	var acA academycontracts.AcademyView
+	_ = json.NewDecoder(regA.Body).Decode(&acA)
+	regA.Body.Close()
+	acAID := uuid.MustParse(acA.ID)
+
+	regB := doReq("etkan.com", http.MethodPost, "/api/v1/academies", "", `{"name":"Edge Academy B","slug":"edge-b"}`)
+	var acB academycontracts.AcademyView
+	_ = json.NewDecoder(regB.Body).Decode(&acB)
+	regB.Body.Close()
+	acBID := uuid.MustParse(acB.ID)
+
+	seed := func(academyID uuid.UUID, email, status, roleCode string) (uuid.UUID, string) {
+		t.Helper()
+		uid := uuid.New()
+		_, err := pool.Exec(t.Context(), `INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1, $2, 'hash', 'User', 'Edge', $3)`, uid, email, status)
+		if err != nil {
+			t.Fatalf("insert user %s: %v", email, err)
+		}
+		_, err = pool.Exec(t.Context(), `INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1, $2, $3)`, academyID, uid, status)
+		if err != nil {
+			t.Fatalf("insert membership %s: %v", email, err)
+		}
+		if err := application.Academy.AssignRoleByCode(t.Context(), academyID, uid, roleCode); err != nil {
+			t.Fatalf("assign role %s: %v", roleCode, err)
+		}
+		tok, _ := application.TokenManager.IssueAccessToken(security.AccessTokenParams{UserID: uid, TenantID: academyID, UserType: "tenant_user"})
+		return uid, tok
+	}
+
+	hostA := "edge-a.etkan.com"
+	ownerID, ownerTok := seed(acAID, "owner@edge-a.etkan.com", "active", "owner")
+	managerID, managerTok := seed(acAID, "manager@edge-a.etkan.com", "active", "manager")
+	teacherA, teacherATok := seed(acAID, "teacher-a@edge-a.etkan.com", "active", "teacher")
+	invitedTeacher, _ := seed(acAID, "invited-teacher@edge-a.etkan.com", "invited", "teacher")
+	disabledStudent, _ := seed(acAID, "disabled-stu@edge-a.etkan.com", "disabled", "student")
+	foreignTeacher, _ := seed(acBID, "teacher@edge-b.etkan.com", "active", "teacher")
+	foreignStudent, _ := seed(acBID, "student@edge-b.etkan.com", "active", "student")
+	_, foreignOwnerTok := seed(acBID, "owner@edge-b.etkan.com", "active", "owner")
+
+	// Seed 4 active students for concurrent capacity race test.
+	students := make([]uuid.UUID, 4)
+	for i := range students {
+		id, _ := seed(acAID, "s"+string(rune('0'+i))+"@edge-a.etkan.com", "active", "student")
+		students[i] = id
+	}
+
+	// 1. Invited Teacher deactivation must actually persist status='disabled' (not remain 'invited').
+	deactInvited := doReq(hostA, http.MethodPost, "/api/v1/academy/teachers/"+invitedTeacher.String()+"/deactivate", managerTok, "")
+	deactInvited.Body.Close()
+	if deactInvited.StatusCode != http.StatusOK {
+		t.Fatalf("expected deactivate invited teacher -> 200, got %d", deactInvited.StatusCode)
+	}
+	teachersList := doReq(hostA, http.MethodGet, "/api/v1/academy/teachers", ownerTok, "")
+	var teachersPayload struct {
+		Teachers []academyapp.TeacherView `json:"teachers"`
+	}
+	_ = json.NewDecoder(teachersList.Body).Decode(&teachersPayload)
+	teachersList.Body.Close()
+	for _, tv := range teachersPayload.Teachers {
+		if tv.UserID == invitedTeacher.String() && tv.Status != "disabled" {
+			t.Fatalf("expected invited teacher persisted status='disabled', got %q", tv.Status)
+		}
+	}
+
+	// 2. Concurrent enrollment on max_students=1 group must allow strictly 1 student (FOR UPDATE lock).
+	cgRaceResp := doReq(hostA, http.MethodPost, "/api/v1/academy/class-groups", managerTok, `{"name":"1-on-1 Race","teacher_id":"`+teacherA.String()+`","max_students":1}`)
+	var cgRace academyapp.ClassGroupView
+	_ = json.NewDecoder(cgRaceResp.Body).Decode(&cgRace)
+	cgRaceResp.Body.Close()
+
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		statusCodes []int
+	)
+	startGate := make(chan struct{})
+	for _, sid := range students {
+		wg.Add(1)
+		go func(studentID uuid.UUID) {
+			defer wg.Done()
+			<-startGate
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/academy/class-groups/"+cgRace.ID+"/students", strings.NewReader(`{"student_id":"`+studentID.String()+`"}`))
+			req.Host = hostA
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+managerTok)
+			resp, err := client.Do(req)
+			if err != nil {
+				mu.Lock()
+				statusCodes = append(statusCodes, 0)
+				mu.Unlock()
+				return
+			}
+			resp.Body.Close()
+			mu.Lock()
+			statusCodes = append(statusCodes, resp.StatusCode)
+			mu.Unlock()
+		}(sid)
+	}
+	close(startGate)
+	wg.Wait()
+
+	okCount, conflictCount := 0, 0
+	for _, code := range statusCodes {
+		switch code {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	if okCount != 1 || conflictCount != len(students)-1 {
+		t.Fatalf("expected 1 success + %d conflicts under concurrent max_students=1 race, got statusCodes=%v", len(students)-1, statusCodes)
+	}
+	enrolledAfterRace := doReq(hostA, http.MethodGet, "/api/v1/academy/class-groups/"+cgRace.ID+"/students", ownerTok, "")
+	var enrolledPayload struct {
+		StudentIDs []string `json:"student_ids"`
+	}
+	_ = json.NewDecoder(enrolledAfterRace.Body).Decode(&enrolledPayload)
+	enrolledAfterRace.Body.Close()
+	if len(enrolledPayload.StudentIDs) != 1 {
+		t.Fatalf("expected strictly 1 student persisted after concurrent race, got %d (%v)", len(enrolledPayload.StudentIDs), enrolledPayload.StudentIDs)
+	}
+
+	// 3. ListClassGroupStudentIDs requires BOTH group read permission AND student read permission:
+	// A member holding ONLY students.view_all (no groups.view_own/groups.view_all) gets 403.
+	rolesResp := doReq(hostA, http.MethodGet, "/api/v1/academy/rbac/roles", ownerTok, "")
+	var rolesPayload struct {
+		Roles []academyapp.RoleView `json:"roles"`
+	}
+	_ = json.NewDecoder(rolesResp.Body).Decode(&rolesPayload)
+	rolesResp.Body.Close()
+	var teacherRoleID, managerRoleID string
+	for _, r := range rolesPayload.Roles {
+		if r.Code == "teacher" {
+			teacherRoleID = r.ID
+		}
+		if r.Code == "manager" {
+			managerRoleID = r.ID
+		}
+	}
+
+	studentViewOnlyRoleResp := doReq(hostA, http.MethodPost, "/api/v1/academy/rbac/roles", ownerTok, `{"name":"Student Auditor","description":"Only students.view_all","permissions":["students.view_all"]}`)
+	var studentViewOnlyRole academyapp.RoleView
+	_ = json.NewDecoder(studentViewOnlyRoleResp.Body).Decode(&studentViewOnlyRole)
+	studentViewOnlyRoleResp.Body.Close()
+
+	auditorID, auditorTok := seed(acAID, "auditor@edge-a.etkan.com", "active", "student")
+	assignAud := doReq(hostA, http.MethodPut, "/api/v1/academy/rbac/members/"+auditorID.String()+"/roles", ownerTok, `{"role_ids":["`+studentViewOnlyRole.ID+`"]}`)
+	assignAud.Body.Close()
+	if assignAud.StatusCode != http.StatusOK {
+		t.Fatalf("assign auditor role: got %d", assignAud.StatusCode)
+	}
+	leakCheck := doReq(hostA, http.MethodGet, "/api/v1/academy/class-groups/"+cgRace.ID+"/students", auditorTok, "")
+	leakCheck.Body.Close()
+	if leakCheck.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected member with students.view_all ONLY (no groups.view_*) -> 403 on class-group students, got %d", leakCheck.StatusCode)
+	}
+
+	// 4. Teaching Academy Owner remains visible in GET /teachers even after their ClassGroup is reassigned.
+	ownerGroupResp := doReq(hostA, http.MethodPost, "/api/v1/academy/class-groups", managerTok, `{"name":"Owner Group","teacher_id":"`+ownerID.String()+`","max_students":3}`)
+	var ownerGroup academyapp.ClassGroupView
+	_ = json.NewDecoder(ownerGroupResp.Body).Decode(&ownerGroup)
+	ownerGroupResp.Body.Close()
+	reassignOwnerGroup := doReq(hostA, http.MethodPost, "/api/v1/academy/class-groups/"+ownerGroup.ID+"/reassign", managerTok, `{"new_teacher_id":"`+teacherA.String()+`","reason":"Owner focuses on admin"}`)
+	reassignOwnerGroup.Body.Close()
+	if reassignOwnerGroup.StatusCode != http.StatusOK {
+		t.Fatalf("reassign owner group: got %d", reassignOwnerGroup.StatusCode)
+	}
+	teachersAfterOwnerReassign := doReq(hostA, http.MethodGet, "/api/v1/academy/teachers", managerTok, "")
+	var teachersAfterOwnerPayload struct {
+		Teachers []academyapp.TeacherView `json:"teachers"`
+	}
+	_ = json.NewDecoder(teachersAfterOwnerReassign.Body).Decode(&teachersAfterOwnerPayload)
+	teachersAfterOwnerReassign.Body.Close()
+	foundOwnerTeacher := false
+	for _, tv := range teachersAfterOwnerPayload.Teachers {
+		if tv.UserID == ownerID.String() {
+			foundOwnerTeacher = true
+		}
+	}
+	if !foundOwnerTeacher {
+		t.Fatalf("expected former teaching Owner preserved in GET /teachers history")
+	}
+
+	// 5. Authorized Manager granted roles.manage can assign Teacher + Custom Role.
+	roleMgrRoleResp := doReq(hostA, http.MethodPost, "/api/v1/academy/rbac/roles", ownerTok, `{"name":"Delegated Role Admin","description":"Allows assigning roles","permissions":["roles.manage"]}`)
+	var roleMgrRole academyapp.RoleView
+	_ = json.NewDecoder(roleMgrRoleResp.Body).Decode(&roleMgrRole)
+	roleMgrRoleResp.Body.Close()
+	grantMgr := doReq(hostA, http.MethodPut, "/api/v1/academy/rbac/members/"+managerID.String()+"/roles", ownerTok, `{"role_ids":["`+managerRoleID+`","`+roleMgrRole.ID+`"]}`)
+	grantMgr.Body.Close()
+	if grantMgr.StatusCode != http.StatusOK {
+		t.Fatalf("grant roles.manage to manager: got %d", grantMgr.StatusCode)
+	}
+	mgrAssign := doReq(hostA, http.MethodPut, "/api/v1/academy/rbac/members/"+teacherA.String()+"/roles", managerTok, `{"role_ids":["`+teacherRoleID+`","`+studentViewOnlyRole.ID+`"]}`)
+	mgrAssign.Body.Close()
+	if mgrAssign.StatusCode != http.StatusOK {
+		t.Fatalf("expected authorized Manager to assign Teacher + Custom Role -> 200, got %d", mgrAssign.StatusCode)
+	}
+
+	// 6. Malformed UUIDs, missing IDs, disabled students, foreign-Academy references, and cross-tenant tokens.
+	if r := doReq(hostA, http.MethodGet, "/api/v1/academy/class-groups", "", ""); r.StatusCode != http.StatusUnauthorized {
+		r.Body.Close()
+		t.Fatalf("expected unauthenticated -> 401, got %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	if r := doReq(hostA, http.MethodGet, "/api/v1/academy/class-groups", foreignOwnerTok, ""); r.StatusCode != http.StatusForbidden {
+		r.Body.Close()
+		t.Fatalf("expected foreign tenant JWT -> 403, got %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/api/v1/academy/class-groups/not-a-uuid", "", http.StatusBadRequest},
+		{http.MethodGet, "/api/v1/academy/class-groups?teacher_id=bad-uuid", "", http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/academy/teachers/not-a-uuid/deactivate", "", http.StatusBadRequest},
+		{http.MethodGet, "/api/v1/academy/students/not-a-uuid", "", http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/academy/class-groups", `{"name":"Foreign Teacher","teacher_id":"` + foreignTeacher.String() + `","max_students":2}`, http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/academy/class-groups/" + cgRace.ID + "/students", `{"student_id":"` + disabledStudent.String() + `"}`, http.StatusNotFound},
+		{http.MethodPost, "/api/v1/academy/class-groups/" + cgRace.ID + "/students", `{"student_id":"` + foreignStudent.String() + `"}`, http.StatusNotFound},
+		{http.MethodGet, "/api/v1/academy/class-groups/" + uuid.New().String(), "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/academy/teachers/" + uuid.New().String() + "/deactivate", "", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/academy/class-groups/" + uuid.New().String() + "/reassign", `{"new_teacher_id":"` + teacherA.String() + `"}`, http.StatusNotFound},
+		{http.MethodGet, "/api/v1/academy/teachers", teacherATok, http.StatusForbidden},
+	} {
+		tok := ownerTok
+		if tc.want == http.StatusForbidden && tc.path == "/api/v1/academy/teachers" {
+			tok = teacherATok
+		}
+		resp := doReq(hostA, tc.method, tc.path, tok, tc.body)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s %s -> expected %d, got %d", tc.method, tc.path, tc.want, resp.StatusCode)
+		}
 	}
 }
