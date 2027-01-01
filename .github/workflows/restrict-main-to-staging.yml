@@ -1,0 +1,23 @@
+name: Enforce Main Merge From Staging Only
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  only-allow-staging-to-main:
+    name: Only allow merges from staging
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify source branch is staging
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          echo "PR source branch: $HEAD_REF -> target branch: $BASE_REF"
+          if [ "$HEAD_REF" != "staging" ]; then
+            echo "::error::Merges to 'main' are restricted: only Pull Requests from 'staging' -> 'main' are allowed (got '$HEAD_REF'). Please merge into 'staging' first."
+            exit 1
+          fi
+          echo "Verified: PR is from 'staging' -> 'main'."
