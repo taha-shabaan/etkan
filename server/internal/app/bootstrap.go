@@ -15,6 +15,9 @@ import (
 	academydomain "github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/modules/communication"
 	commpg "github.com/etkan/server/internal/modules/communication/adapters/postgres"
+	"github.com/etkan/server/internal/modules/curriculum"
+	currpg "github.com/etkan/server/internal/modules/curriculum/adapters/postgres"
+	currdomain "github.com/etkan/server/internal/modules/curriculum/domain"
 	"github.com/etkan/server/internal/modules/identity"
 	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
 	"github.com/etkan/server/internal/modules/teaching"
@@ -89,6 +92,7 @@ type Application struct {
 	Identity      *identity.Module
 	Teaching      *teaching.Module
 	Communication *communication.Module
+	Curriculum    *curriculum.Module
 	TokenManager  security.TokenManager
 }
 
@@ -178,6 +182,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		identityMod *identity.Module
 		teachingMod *teaching.Module
 		commMod     *communication.Module
+		currMod     *curriculum.Module
 	)
 	storageClient := ports.Storage
 	if storageClient == nil {
@@ -241,6 +246,16 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)
+		currMod = curriculum.NewModule(
+			currpg.NewRepository(ports.DB),
+			txManager,
+			identityMod.Facade(),
+			lazyIAM,
+			currdomain.NewDefaultExtensionRegistry(),
+			clk,
+			academyMod.SubdomainMiddleware(),
+			requireAuthMW,
+		)
 	}
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
@@ -256,6 +271,9 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if commMod != nil {
 		commMod.MountRoutes(v1)
 	}
+	if currMod != nil {
+		currMod.MountRoutes(v1)
+	}
 
 	return &Application{
 		Router:        router,
@@ -266,6 +284,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		Identity:      identityMod,
 		Teaching:      teachingMod,
 		Communication: commMod,
+		Curriculum:    currMod,
 		TokenManager:  tokenMgr,
 	}, nil
 }

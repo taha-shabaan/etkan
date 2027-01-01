@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "@/components/auth/useSession";
+import { StudentProgressFeed } from "@/components/curriculum/StudentProgressFeed";
 import { ApiError, api } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
 import {
@@ -577,27 +578,38 @@ export function StudentPortal() {
           {tab === "progress" && (
             <div className="space-y-5">
               <h1 className="text-xl font-semibold text-neutral-950">حفظي وتقدمي</h1>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="rounded-xl border border-neutral-200/80 bg-white p-5 space-y-2 text-xs">
-                  <p className="text-sm font-semibold text-emerald-900">
-                    مسار القرآن الكريم
-                  </p>
-                  <p>السورة الحالية: {student.hifzSummary.currentSurah}</p>
-                  <p>الجديد: {student.hifzSummary.sabaq}</p>
-                  <p>المراجعة القريبة: {student.hifzSummary.sabaqi}</p>
-                  <p>المراجعة البعيدة: {student.hifzSummary.manzil}</p>
+              {session.isAuthenticated ? (
+                <StudentProgressFeed
+                  slug={session.slug}
+                  studentId={
+                    session.me?.user_type === "child_profile"
+                      ? session.me.user.id
+                      : undefined
+                  }
+                />
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-xl border border-neutral-200/80 bg-white p-5 space-y-2 text-xs">
+                    <p className="text-sm font-semibold text-emerald-900">
+                      مسار القرآن الكريم
+                    </p>
+                    <p>السورة الحالية: {student.hifzSummary.currentSurah}</p>
+                    <p>الجديد: {student.hifzSummary.sabaq}</p>
+                    <p>المراجعة القريبة: {student.hifzSummary.sabaqi}</p>
+                    <p>المراجعة البعيدة: {student.hifzSummary.manzil}</p>
+                  </div>
+                  <div className="rounded-xl border border-neutral-200/80 bg-white p-5 space-y-2 text-xs">
+                    <p className="text-sm font-semibold text-sky-900">
+                      مسار اللغة العربية
+                    </p>
+                    <p>الوحدة الحالية: {student.arabicSummary.currentUnit}</p>
+                    <p>
+                      المفردات المتقنة: {student.arabicSummary.masteredWords} من{" "}
+                      {student.arabicSummary.totalWords} كلمة
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded-xl border border-neutral-200/80 bg-white p-5 space-y-2 text-xs">
-                  <p className="text-sm font-semibold text-sky-900">
-                    مسار اللغة العربية
-                  </p>
-                  <p>الوحدة الحالية: {student.arabicSummary.currentUnit}</p>
-                  <p>
-                    المفردات المتقنة: {student.arabicSummary.masteredWords} من{" "}
-                    {student.arabicSummary.totalWords} كلمة
-                  </p>
-                </div>
-              </div>
+              )}
             </div>
           )}
 
