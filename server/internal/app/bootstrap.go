@@ -147,6 +147,9 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		requireAuthMW,
 		middleware.RequirePermission("roles.manage", translator),
 	)
+	if ports.DB != nil {
+		academyMod.ConfigureRoster(academypg.NewRosterRepository(ports.DB), requireAuthMW)
+	}
 
 	var identityMod *identity.Module
 	if ports.DB != nil {

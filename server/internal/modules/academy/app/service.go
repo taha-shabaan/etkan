@@ -19,6 +19,7 @@ const DefaultBaseDomain = "etkan.com"
 type Service struct {
 	repo       domain.Repository
 	rbacRepo   domain.RBACRepository
+	rosterRepo domain.RosterRepository
 	txManager  unitofwork.TxManager
 	outbox     outbox.Writer
 	clock      clock.Clock

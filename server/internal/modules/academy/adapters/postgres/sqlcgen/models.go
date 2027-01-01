@@ -10,6 +10,29 @@ import (
 	"github.com/google/uuid"
 )
 
+type AcademyClassGroup struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	Name        string
+	SubjectCode string
+	TeacherID   uuid.UUID
+	MaxStudents int32
+	Status      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type AcademyClassGroupReassignment struct {
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	PreviousTeacherID uuid.UUID
+	NewTeacherID      uuid.UUID
+	ReassignedBy      uuid.UUID
+	Reason            string
+	ReassignedAt      time.Time
+}
+
 type AcademyRole struct {
 	ID          uuid.UUID
 	OrgID       uuid.UUID
