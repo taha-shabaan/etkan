@@ -130,4 +130,223 @@ test.describe("Child-Safe Real-Time Chat & Guardian Auto-Visibility (Ticket 09)"
     await page.getByTestId("chat-send-btn").click();
     await expect(page.getByText("جزاك الله خيراً يا أستاذ")).toBeVisible();
   });
+
+  test("supports Academy Owner moderation toggle and announcement creation", async ({
+    page,
+  }) => {
+    const OWNER_ID = "01950000-0000-7000-8000-000000000010";
+    const MOD_CONV = "01950000-0000-7000-8000-000000000301";
+    const ANN_CONV = "01950000-0000-7000-8000-000000000302";
+    const seenScopes: string[] = [];
+
+    await page.route("**/api/v1/academy/identity/me", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          user: {
+            id: OWNER_ID,
+            email: "owner@alnoor.etkan.com",
+            first_name: "أحمد",
+            last_name: "المدير",
+            is_child: false,
+            status: "active",
+          },
+          user_type: "tenant_user",
+          roles: ["owner"],
+          permissions: ["chat.own", "chat.moderate_all"],
+          academy: {
+            id: ACADEMY_ID,
+            name: "أكاديمية النور",
+            slug: "alnoor",
+            subdomain: "alnoor.etkan.com",
+            plan: "starter",
+            status: "active",
+            default_locale: "ar",
+            direction: "rtl",
+          },
+        }),
+      });
+    });
+
+    await page.route("**/api/v1/academy/communication/conversations**", async (route) => {
+      const reqUrl = route.request().url();
+      if (reqUrl.includes("/announcements") && route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as { title: string };
+        await route.fulfill({
+          status: 201,
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: ANN_CONV,
+            academy_id: ACADEMY_ID,
+            kind: "announcement",
+            title: body.title,
+            created_by: OWNER_ID,
+            created_at: "2027-03-01T11:00:00Z",
+            updated_at: "2027-03-01T11:00:00Z",
+            read_only: false,
+          }),
+        });
+        return;
+      }
+      if (reqUrl.includes("/messages")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ messages: [] }),
+        });
+        return;
+      }
+      const isAll = reqUrl.includes("scope=all");
+      seenScopes.push(isAll ? "all" : "own");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversations: isAll
+            ? [
+                {
+                  id: MOD_CONV,
+                  academy_id: ACADEMY_ID,
+                  kind: "direct",
+                  title: "محادثة المعلم والطالب",
+                  created_by: TEACHER_ID,
+                  created_at: "2027-03-01T09:00:00Z",
+                  updated_at: "2027-03-01T10:00:00Z",
+                  read_only: true,
+                },
+              ]
+            : [],
+        }),
+      });
+    });
+
+    await page.goto("http://alnoor.localhost:3100/chat");
+    await page.getByTestId("chat-moderate-toggle").click();
+    await expect(page.getByTestId("chat-readonly-banner")).toContainText("وضع الإشراف على الأكاديمية");
+    expect(seenScopes).toContain("all");
+
+    await page.getByTestId("chat-new-announcement").click();
+    await page.getByPlaceholder("عنوان الإعلان (مثال: جدول شهر رمضان)").fill("جدول رمضان");
+    await page.getByRole("button", { name: "إنشاء" }).click();
+    await expect(page.getByTestId("chat-notice")).toContainText("تم إنشاء قناة الإعلان بنجاح");
+  });
+
+  test("inherits LTR direction, blocks unsafe attachment URLs, shows announcement read-only banner, and surfaces 403 send errors", async ({
+    page,
+  }) => {
+    const STUDENT_ID = "01950000-0000-7000-8000-000000000055";
+    const ANN_ID = "01950000-0000-7000-8000-000000000401";
+    const DM_ID = "01950000-0000-7000-8000-000000000402";
+
+    await page.route("**/api/v1/academy/identity/me", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          user: {
+            id: STUDENT_ID,
+            email: "student@alnoor.etkan.com",
+            first_name: "Omar",
+            last_name: "Ali",
+            is_child: false,
+            status: "active",
+          },
+          user_type: "tenant_user",
+          roles: ["student"],
+          permissions: ["chat.own"],
+          academy: {
+            id: ACADEMY_ID,
+            name: "Al Noor Academy",
+            slug: "alnoor",
+            subdomain: "alnoor.etkan.com",
+            plan: "starter",
+            status: "active",
+            default_locale: "en",
+            direction: "ltr",
+          },
+        }),
+      });
+    });
+
+    await page.route("**/api/v1/academy/communication/conversations**", async (route) => {
+      const reqUrl = route.request().url();
+      if (reqUrl.includes(`${ANN_ID}/messages`)) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "01950000-0000-7000-8000-000000000501",
+                conversation_id: ANN_ID,
+                sender_id: TEACHER_ID,
+                message_type: "file",
+                body: "Unsafe link check",
+                attachment_url: "javascript:alert(1)",
+                created_at: "2027-03-01T10:00:00Z",
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      if (reqUrl.includes(`${DM_ID}/messages`)) {
+        if (route.request().method() === "POST") {
+          await route.fulfill({
+            status: 403,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "forbidden: direct student-to-student messages are disabled for child safety" }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ messages: [] }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          conversations: [
+            {
+              id: ANN_ID,
+              academy_id: ACADEMY_ID,
+              kind: "announcement",
+              title: "Ramadan Schedule",
+              created_by: TEACHER_ID,
+              created_at: "2027-03-01T09:00:00Z",
+              updated_at: "2027-03-01T10:00:00Z",
+              read_only: true,
+            },
+            {
+              id: DM_ID,
+              academy_id: ACADEMY_ID,
+              kind: "direct",
+              title: "Teacher DM",
+              created_by: TEACHER_ID,
+              created_at: "2027-03-01T09:00:00Z",
+              updated_at: "2027-03-01T09:30:00Z",
+              read_only: false,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto("http://alnoor.localhost:3100/chat");
+    await expect(page.locator('div[dir="ltr"]').filter({ has: page.getByTestId("live-chat-panel") })).toBeVisible();
+    await expect(page.getByTestId("chat-readonly-banner")).toContainText("قناة إعلانات أحادية الاتجاه");
+    await expect(page.getByText("Unsafe link check")).toBeVisible();
+    await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
+    await expect(page.getByTestId("chat-composer-form")).toHaveCount(0);
+
+    await page.getByTestId(`chat-conv-${DM_ID}`).click();
+    await page.getByTestId("chat-composer-input").fill("blocked message");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("chat-error")).toContainText("child safety");
+  });
 });

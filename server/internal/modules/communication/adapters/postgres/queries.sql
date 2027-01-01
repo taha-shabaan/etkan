@@ -67,10 +67,10 @@ FROM (
          attachment_key, attachment_url, attachment_content_type, attachment_size_bytes, duration_seconds, created_at
   FROM communication_messages
   WHERE org_id = $1 AND conversation_id = $2
-  ORDER BY created_at DESC
+  ORDER BY created_at DESC, id DESC
   LIMIT $3
 ) recent
-ORDER BY created_at ASC;
+ORDER BY created_at ASC, id ASC;
 
 -- name: TouchConversation :exec
 UPDATE communication_conversations
