@@ -70,3 +70,18 @@ SET first_name = $2,
     last_name = $3,
     updated_at = $4
 WHERE id = $1;
+
+-- name: InsertAuthSession :exec
+INSERT INTO auth_sessions (id, org_id, user_id, refresh_hash, expires_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: GetAuthSessionByRefreshHash :one
+SELECT id, org_id, user_id, refresh_hash, expires_at, revoked_at, created_at
+FROM auth_sessions
+WHERE org_id = $1 AND refresh_hash = $2;
+
+-- name: RevokeAuthSessionByRefreshHash :execrows
+UPDATE auth_sessions
+SET revoked_at = $3,
+    last_used_at = $3
+WHERE org_id = $1 AND refresh_hash = $2 AND revoked_at IS NULL;

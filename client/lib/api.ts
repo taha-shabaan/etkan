@@ -1,0 +1,430 @@
+export interface AcademyView {
+  id: string;
+  name: string;
+  slug: string;
+  subdomain: string;
+  plan: string;
+  status: string;
+  default_locale: "ar" | "en";
+  direction: "rtl" | "ltr";
+}
+
+export interface UserView {
+  id: string;
+  email?: string;
+  username?: string;
+  first_name: string;
+  last_name: string;
+  is_child: boolean;
+  status: string;
+}
+
+export interface MeResponse {
+  user: UserView;
+  user_type: "tenant_user" | "child_profile";
+  roles: string[];
+  permissions: string[];
+  academy: AcademyView;
+}
+
+export interface PermissionDef {
+  code: string;
+  group: string;
+  label_ar: string;
+  label_en: string;
+}
+
+export interface RoleView {
+  id: string;
+  academy_id: string;
+  code: string;
+  name: string;
+  description: string;
+  is_built_in: boolean;
+  is_locked: boolean;
+  permissions: string[];
+}
+
+export interface MemberRoleView {
+  user_id: string;
+  status: string;
+  role_ids: string[];
+  role_names: string[];
+  effective_permissions: string[];
+}
+
+export interface InvitationResult {
+  id: string;
+  code: string;
+  join_url: string;
+  role_code: string;
+  expires_at: string;
+}
+
+export interface TeacherView {
+  user_id: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  status: string;
+  active_class_group_count: number;
+  joined_at: string;
+}
+
+export interface ClassGroupView {
+  id: string;
+  academy_id: string;
+  name: string;
+  subject_code: string;
+  teacher_id: string;
+  max_students: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClassGroupReassignmentView {
+  id: string;
+  class_group_id: string;
+  previous_teacher_id: string;
+  new_teacher_id: string;
+  reassigned_by: string;
+  reason: string;
+  reassigned_at: string;
+}
+
+export interface DeactivateTeacherResult {
+  teacher_id: string;
+  status: string;
+  active_class_groups: ClassGroupView[];
+}
+
+export interface StudentView {
+  user_id: string;
+  first_name: string;
+  last_name: string;
+  email?: string;
+  username?: string;
+  is_child: boolean;
+  status: string;
+  joined_at: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, message: string, code = "api_error") {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const RESERVED_SLUGS = new Set([
+  "www",
+  "admin",
+  "api",
+  "auth",
+  "app",
+  "mail",
+  "static",
+  "assets",
+  "cdn",
+]);
+
+export function detectHostAcademySlug(): string | null {
+  if (typeof window === "undefined") return null;
+  const host = window.location.hostname.toLowerCase().split(":")[0];
+  for (const suffix of [".etkan.com", ".localhost"]) {
+    if (host.endsWith(suffix)) {
+      const sub = host.slice(0, -suffix.length);
+      if (sub && !sub.includes(".") && !RESERVED_SLUGS.has(sub)) {
+        return sub;
+      }
+    }
+  }
+  return null;
+}
+
+export function detectAcademySlug(): string | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  const fromQuery = params.get("academy")?.trim().toLowerCase();
+  if (fromQuery) return fromQuery;
+  return detectHostAcademySlug();
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+async function tryRefreshSession(slug: string | null): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = fetch("/api/v1/academy/identity/auth/refresh", {
+      method: "POST",
+      credentials: "include",
+      headers: slug ? { "X-Academy-Slug": slug } : {},
+    })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+const NO_REFRESH_PATHS = new Set([
+  "/academy/identity/auth/login",
+  "/academy/identity/auth/refresh",
+  "/academy/identity/auth/logout",
+  "/academy/identity/auth/child-pin",
+  "/academy/current",
+]);
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit & { academySlug?: string | null; locale?: "ar" | "en" } = {}
+): Promise<T> {
+  const { academySlug, locale, headers: rawHeaders, ...rest } = options;
+  const slug = academySlug ?? detectAcademySlug();
+  const headers = new Headers(rawHeaders);
+
+  if (slug && !headers.has("X-Academy-Slug")) {
+    headers.set("X-Academy-Slug", slug);
+  }
+  if (locale && !headers.has("X-Locale")) {
+    headers.set("X-Locale", locale);
+  }
+  if (rest.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const doFetch = () =>
+    fetch(`/api/v1${path}`, {
+      ...rest,
+      headers,
+      credentials: "include",
+    });
+
+  let res = await doFetch();
+
+  if (res.status === 401 && !NO_REFRESH_PATHS.has(path) && !path.startsWith("/academy/identity/join/")) {
+    const refreshed = await tryRefreshSession(slug);
+    if (refreshed) {
+      res = await doFetch();
+    }
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  let json: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      json = null;
+    }
+  }
+
+  if (!res.ok) {
+    const msg =
+      (typeof json?.error === "string" && json.error) ||
+      (typeof json?.message === "string" && json.message) ||
+      `Request failed (${res.status})`;
+    throw new ApiError(res.status, msg);
+  }
+
+  return (json ?? {}) as T;
+}
+
+export const api = {
+  getCurrentAcademy: (slug?: string | null, locale?: "ar" | "en") =>
+    apiFetch<{ academy: AcademyView; request_locale: "ar" | "en"; direction: "rtl" | "ltr" }>(
+      "/academy/current",
+      { academySlug: slug, locale }
+    ),
+
+  registerAcademy: (input: { name: string; slug: string; default_locale: "ar" | "en" }) =>
+    apiFetch<AcademyView>("/academies", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  getMe: (slug?: string | null) =>
+    apiFetch<MeResponse>("/academy/identity/me", { academySlug: slug }),
+
+  loginAdult: (input: { email: string; password: string }, slug?: string | null) =>
+    apiFetch<{ access_token: string; user: UserView }>("/academy/identity/auth/login", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  logout: (slug?: string | null) =>
+    apiFetch<{ status: string }>("/academy/identity/auth/logout", {
+      method: "POST",
+      academySlug: slug,
+    }),
+
+  joinByInvitation: (
+    code: string,
+    input: { email: string; password: string; first_name?: string; last_name?: string },
+    slug?: string | null
+  ) =>
+    apiFetch<{ access_token: string; user: UserView }>(
+      `/academy/identity/join/${encodeURIComponent(code)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        academySlug: slug,
+      }
+    ),
+
+  signInChildWithPIN: (input: { username: string; pin: string }, slug?: string | null) =>
+    apiFetch<{ access_token: string; user: UserView }>("/academy/identity/auth/child-pin", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  createInvitation: (
+    input: { role_code: string; invited_email?: string; max_uses?: number; expires_in_hours?: number },
+    slug?: string | null
+  ) =>
+    apiFetch<InvitationResult>("/academy/identity/invitations", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  listGuardianChildren: (slug?: string | null) =>
+    apiFetch<{ children: UserView[] }>("/academy/identity/guardian/children", {
+      academySlug: slug,
+    }),
+
+  createChildProfile: (
+    input: {
+      guardian_user_id?: string;
+      first_name: string;
+      last_name: string;
+      username: string;
+      pin: string;
+      relationship?: string;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<UserView>("/academy/identity/children", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  switchToChildProfile: (childId: string, slug?: string | null) =>
+    apiFetch<{ access_token: string; user: UserView }>(
+      `/academy/identity/guardian/switch-child/${encodeURIComponent(childId)}`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  listRoles: (slug?: string | null) =>
+    apiFetch<{ roles: RoleView[]; catalog: PermissionDef[] }>("/academy/rbac/roles", {
+      academySlug: slug,
+    }),
+
+  createCustomRole: (
+    input: { name: string; description: string; permissions: string[] },
+    slug?: string | null
+  ) =>
+    apiFetch<RoleView>("/academy/rbac/roles", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  updateRole: (
+    roleId: string,
+    input: { name: string; description: string; permissions: string[] },
+    slug?: string | null
+  ) =>
+    apiFetch<RoleView>(`/academy/rbac/roles/${encodeURIComponent(roleId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  deleteCustomRole: (roleId: string, slug?: string | null) =>
+    apiFetch<void>(`/academy/rbac/roles/${encodeURIComponent(roleId)}`, {
+      method: "DELETE",
+      academySlug: slug,
+    }),
+
+  listMembers: (slug?: string | null) =>
+    apiFetch<{ members: MemberRoleView[] }>("/academy/rbac/members", {
+      academySlug: slug,
+    }),
+
+  setMemberRoles: (userId: string, roleIds: string[], slug?: string | null) =>
+    apiFetch<{ status: string }>(
+      `/academy/rbac/members/${encodeURIComponent(userId)}/roles`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ role_ids: roleIds }),
+        academySlug: slug,
+      }
+    ),
+
+  listTeachers: (slug?: string | null) =>
+    apiFetch<{ teachers: TeacherView[] }>("/academy/teachers", {
+      academySlug: slug,
+    }),
+
+  deactivateTeacher: (teacherId: string, slug?: string | null) =>
+    apiFetch<DeactivateTeacherResult>(
+      `/academy/teachers/${encodeURIComponent(teacherId)}/deactivate`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  listClassGroups: (slug?: string | null, teacherId?: string) => {
+    const qs = teacherId ? `?teacher_id=${encodeURIComponent(teacherId)}` : "";
+    return apiFetch<{ class_groups: ClassGroupView[] }>(`/academy/class-groups${qs}`, {
+      academySlug: slug,
+    });
+  },
+
+  createClassGroup: (
+    input: { name: string; subject_code?: string; teacher_id: string; max_students: number },
+    slug?: string | null
+  ) =>
+    apiFetch<ClassGroupView>("/academy/class-groups", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  reassignClassGroup: (
+    groupId: string,
+    input: { new_teacher_id: string; reason?: string },
+    slug?: string | null
+  ) =>
+    apiFetch<{ class_group: ClassGroupView; reassignment: ClassGroupReassignmentView }>(
+      `/academy/class-groups/${encodeURIComponent(groupId)}/reassign`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        academySlug: slug,
+      }
+    ),
+
+  listClassGroupReassignments: (groupId: string, slug?: string | null) =>
+    apiFetch<{ reassignments: ClassGroupReassignmentView[] }>(
+      `/academy/class-groups/${encodeURIComponent(groupId)}/reassignments`,
+      { academySlug: slug }
+    ),
+
+  listStudents: (slug?: string | null) =>
+    apiFetch<{ students: StudentView[] }>("/academy/students", {
+      academySlug: slug,
+    }),
+};

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { PrototypePortalBar } from "@/components/prototype/PrototypePortalBar";
+import { ApiError, api, detectAcademySlug } from "@/lib/api";
 import {
   INITIAL_AR_STATE,
   type ArProtoActions,
@@ -36,22 +37,6 @@ const RESERVED_SLUGS = new Set([
   "cdn",
 ]);
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://localhost:8080";
-
-function extractSubdomainSlug(hostname: string): string | null {
-  const host = hostname.toLowerCase().split(":")[0];
-  for (const suffix of [".etkan.com", ".localhost"]) {
-    if (host.endsWith(suffix)) {
-      const sub = host.slice(0, -suffix.length);
-      if (sub && !sub.includes(".") && !RESERVED_SLUGS.has(sub)) {
-        return sub;
-      }
-    }
-  }
-  return null;
-}
-
 export function DashboardPrototypeShell() {
   const searchParams = useSearchParams();
   const rawSection = searchParams.get("section") as NavSection | null;
@@ -70,41 +55,25 @@ export function DashboardPrototypeShell() {
     return INITIAL_AR_STATE;
   });
 
-  // Hydrate Academy workspace from subdomain (Host or ?academy=<slug>) against /api/v1/academy/current when available.
+  // Hydrate Academy workspace via same-origin /api/v1 proxy when an Academy subdomain is active.
   useEffect(() => {
     const slugFromQuery = searchParams.get("academy")?.trim().toLowerCase() || null;
-    const slugFromHost =
-      typeof window !== "undefined"
-        ? extractSubdomainSlug(window.location.hostname)
-        : null;
-    const activeSlug = slugFromQuery ?? slugFromHost;
+    const activeSlug = slugFromQuery ?? detectAcademySlug();
     if (!activeSlug) return;
 
-    const controller = new AbortController();
-    fetch(`${API_BASE}/api/v1/academy/current`, {
-      headers: {
-        "X-Academy-Slug": activeSlug,
-        ...(queryLang === "en" || queryLang === "ar"
-          ? { "X-Locale": queryLang }
-          : {}),
-      },
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          academy?: {
-            name?: string;
-            subdomain?: string;
-            default_locale?: string;
-          };
-          request_locale?: string;
-        };
+    let cancelled = false;
+    api
+      .getCurrentAcademy(
+        activeSlug,
+        queryLang === "en" || queryLang === "ar" ? queryLang : undefined
+      )
+      .then((data) => {
+        if (cancelled) return;
         if (data.academy) {
           setState((prev) => ({
             ...prev,
-            academyName: data.academy?.name || prev.academyName,
-            subdomain: data.academy?.subdomain || `${activeSlug}.etkan.com`,
+            academyName: data.academy.name || prev.academyName,
+            subdomain: data.academy.subdomain || `${activeSlug}.etkan.com`,
           }));
         }
         if (data.request_locale === "en" || data.request_locale === "ar") {
@@ -115,7 +84,9 @@ export function DashboardPrototypeShell() {
         // Offline / static E2E fallback keeps local workspace state responsive.
       });
 
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+    };
   }, [searchParams, queryLang]);
 
   const handleRegisterAcademy = async (input: {
@@ -151,38 +122,26 @@ export function DashboardPrototypeShell() {
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/v1/academies`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          slug,
-          default_locale: input.defaultLocale,
-        }),
+      const created = await api.registerAcademy({
+        name,
+        slug,
+        default_locale: input.defaultLocale,
       });
-      if (res.ok) {
-        const created = (await res.json()) as {
-          name: string;
-          subdomain: string;
-          default_locale: WorkspaceLocale;
-        };
-        setState((prev) => ({
-          ...prev,
-          academyName: created.name,
-          subdomain: created.subdomain,
-          toastNote:
-            input.defaultLocale === "en"
-              ? `Academy "${created.name}" registered at ${created.subdomain}`
-              : `تم تسجيل «${created.name}» بنجاح على النطاق ${created.subdomain}`,
-        }));
-        setLocale(created.default_locale === "en" ? "en" : "ar");
-        return { ok: true };
+      setState((prev) => ({
+        ...prev,
+        academyName: created.name,
+        subdomain: created.subdomain,
+        toastNote:
+          input.defaultLocale === "en"
+            ? `Academy "${created.name}" registered at ${created.subdomain}`
+            : `تم تسجيل «${created.name}» بنجاح على النطاق ${created.subdomain}`,
+      }));
+      setLocale(created.default_locale === "en" ? "en" : "ar");
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 400)) {
+        return { ok: false, error: err.message };
       }
-      if (res.status === 409 || res.status === 400) {
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        return { ok: false, error: errBody.error ?? "Registration rejected" };
-      }
-    } catch {
       // Graceful local fallback when Go API server is not running during standalone UI smoke checks.
     }
 
