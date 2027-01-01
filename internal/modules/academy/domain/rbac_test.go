@@ -113,3 +113,46 @@ func TestCustomRoleInvariantsAndMultiRoleUnion(t *testing.T) {
 		t.Fatalf("EffectivePermissions union mismatch: got %v, want %v", effective, want)
 	}
 }
+
+func TestRBACRoleEdgeCases(t *testing.T) {
+	academyID := uuid.New()
+	t0 := time.Date(2026, 12, 31, 14, 0, 0, 0, time.UTC)
+
+	// Built-in non-owner role keeps its canonical Name even if caller passes a different name during permission update.
+	var teacher *domain.Role
+	for _, r := range domain.DefaultBuiltInRoles(academyID, t0) {
+		if r.Code == domain.RoleCodeTeacher {
+			teacher = r
+			break
+		}
+	}
+	if err := teacher.Update("Renamed Teacher", "Updated desc", []string{"  library.read  ", "library.read"}, t0.Add(time.Minute)); err != nil {
+		t.Fatalf("teacher update: %v", err)
+	}
+	if teacher.Name != "Teacher" {
+		t.Fatalf("built-in role name must stay immutable, got %q", teacher.Name)
+	}
+	if !slices.Equal(teacher.Permissions, []string{"library.read"}) {
+		t.Fatalf("expected trimmed deduplicated permission, got %v", teacher.Permissions)
+	}
+
+	// Custom Role rejects blank rename and unknown permission on Update, and allows zero-permission staging role.
+	custom, err := domain.NewCustomRole(academyID, "Observer", "", nil, t0)
+	if err != nil {
+		t.Fatalf("zero-perm custom role should be valid: %v", err)
+	}
+	if len(custom.Permissions) != 0 {
+		t.Fatalf("expected 0 permissions, got %v", custom.Permissions)
+	}
+	if err := custom.Update("   ", "desc", []string{"library.read"}, t0); !errors.Is(err, domain.ErrInvalidRoleName) {
+		t.Fatalf("expected ErrInvalidRoleName on blank rename, got %v", err)
+	}
+	if err := custom.Update("Observer", "desc", []string{"library.read", "bad.code"}, t0); !errors.Is(err, domain.ErrInvalidPermission) {
+		t.Fatalf("expected ErrInvalidPermission on update, got %v", err)
+	}
+
+	// EffectivePermissions handles nil slice and nil role entries safely.
+	if got := domain.EffectivePermissions([]*domain.Role{nil, custom}); len(got) != 0 {
+		t.Fatalf("expected empty effective permissions, got %v", got)
+	}
+}

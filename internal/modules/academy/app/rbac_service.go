@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"slices"
 
 	"github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/shared/contracts/iamreader"
+	"github.com/etkan/server/internal/shared/kernel/tenant"
 	"github.com/google/uuid"
 )
 
@@ -108,9 +110,53 @@ func (s *Service) DeleteCustomRole(ctx context.Context, academyID, roleID uuid.U
 	})
 }
 
-func (s *Service) SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID) error {
+func (s *Service) SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID, callerIsOwner bool) error {
+	if len(roleIDs) == 0 {
+		return domain.ErrEmptyMemberRoles
+	}
 	return s.withinTx(ctx, func(txCtx context.Context) error {
+		roles, err := s.rbacRepo.ListRoles(txCtx, academyID)
+		if err != nil {
+			return err
+		}
+		var ownerRoleID uuid.UUID
+		for _, r := range roles {
+			if r.Code == domain.RoleCodeOwner {
+				ownerRoleID = r.ID
+				break
+			}
+		}
+
+		members, err := s.rbacRepo.ListMembersWithRoles(txCtx, academyID)
+		if err != nil {
+			return err
+		}
+		targetHadOwner := false
+		otherActiveOwners := 0
+		for _, m := range members {
+			hasOwner := ownerRoleID != uuid.Nil && slices.Contains(m.RoleIDs, ownerRoleID)
+			if m.UserID == userID {
+				targetHadOwner = hasOwner
+			} else if hasOwner && m.Status == "active" {
+				otherActiveOwners++
+			}
+		}
+		targetWillHaveOwner := ownerRoleID != uuid.Nil && slices.Contains(roleIDs, ownerRoleID)
+
+		if (targetWillHaveOwner != targetHadOwner) && !callerIsOwner {
+			return domain.ErrOwnerGrantForbidden
+		}
+		if targetHadOwner && !targetWillHaveOwner && otherActiveOwners == 0 {
+			return domain.ErrLastOwnerProtected
+		}
+
 		return s.rbacRepo.SetMemberRoles(txCtx, academyID, userID, roleIDs)
+	})
+}
+
+func (s *Service) AssignRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
+	return s.withinTx(ctx, func(txCtx context.Context) error {
+		return s.rbacRepo.AddMemberRoleByCode(txCtx, academyID, userID, roleCode)
 	})
 }
 
@@ -140,10 +186,15 @@ func (s *Service) ListMembersWithRoles(ctx context.Context, academyID uuid.UUID)
 	return out, nil
 }
 
-// LoadUserAuth implements iamreader.Reader for RequireAuth middleware.
+// LoadUserAuth implements iamreader.Reader for RequireAuth middleware inside a tenant-scoped RLS transaction.
 func (s *Service) LoadUserAuth(ctx context.Context, tenantID, userID uuid.UUID) (iamreader.UserAuth, error) {
-	roles, perms, err := s.rbacRepo.LoadUserAuth(ctx, tenantID, userID)
-	if err != nil {
+	scopedCtx := tenant.WithTenantID(ctx, tenantID.String())
+	var roles, perms []string
+	if err := s.withinTx(scopedCtx, func(txCtx context.Context) error {
+		var err error
+		roles, perms, err = s.rbacRepo.LoadUserAuth(txCtx, tenantID, userID)
+		return err
+	}); err != nil {
 		return iamreader.UserAuth{}, err
 	}
 	return iamreader.UserAuth{

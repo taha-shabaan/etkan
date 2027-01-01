@@ -184,7 +184,21 @@ func (r *RBACRepository) SetMemberRoles(ctx context.Context, academyID, userID u
 	}); err != nil {
 		return err
 	}
+	seen := make(map[uuid.UUID]struct{}, len(roleIDs))
 	for _, rid := range roleIDs {
+		if _, dup := seen[rid]; dup {
+			continue
+		}
+		seen[rid] = struct{}{}
+		if _, err := r.q.GetAcademyRoleByID(ctx, sqlcgen.GetAcademyRoleByIDParams{
+			OrgID: academyID,
+			ID:    rid,
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.ErrRoleNotFound
+			}
+			return err
+		}
 		if err := r.q.InsertAcademyMemberRole(ctx, sqlcgen.InsertAcademyMemberRoleParams{
 			OrgID:  academyID,
 			UserID: userID,
@@ -201,6 +215,23 @@ func (r *RBACRepository) SetMemberRoles(ctx context.Context, academyID, userID u
 		}
 	}
 	return nil
+}
+
+func (r *RBACRepository) AddMemberRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
+	roles, err := r.q.ListAcademyRoles(ctx, academyID)
+	if err != nil {
+		return err
+	}
+	for _, role := range roles {
+		if role.Code == roleCode {
+			return r.q.InsertAcademyMemberRole(ctx, sqlcgen.InsertAcademyMemberRoleParams{
+				OrgID:  academyID,
+				UserID: userID,
+				RoleID: role.ID,
+			})
+		}
+	}
+	return domain.ErrRoleNotFound
 }
 
 func (r *RBACRepository) ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]domain.MemberRoleSummary, error) {

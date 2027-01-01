@@ -40,6 +40,16 @@ func RequirePermission(permissionCode string, t i18n.Translator) gin.HandlerFunc
 			return
 		}
 
+		if permissionCode == "saas.billing" && string(ac.GetUserType()) == "child_profile" {
+			responses.Error(c.Writer, c.Request,
+				http.StatusForbidden,
+				responses.CodeForbidden,
+				"child profiles cannot access billing",
+			)
+			c.Abort()
+			return
+		}
+
 		if !ac.HasPermission(permissionCode) {
 			responses.Error(c.Writer, c.Request,
 				http.StatusForbidden,

@@ -53,6 +53,19 @@ func RequireAuth(
 		userID := claims.UserID
 		tenantID := claims.TenantID
 
+		// Prevent cross-Academy JWT spoofing when subdomain tenancy has already resolved a different Academy.
+		if resolvedTenant := kTenant.GetTenantID(ctx); resolvedTenant != "" && resolvedTenant != tenantID.String() {
+			responses.ErrorKey(c.Writer, c.Request,
+				http.StatusForbidden,
+				responses.CodeForbidden,
+				t,
+				i18n.MsgErrCannotAccessAnotherTenant,
+				nil,
+			)
+			c.Abort()
+			return
+		}
+
 		authData, err := iamReader.LoadUserAuth(ctx, tenantID, userID)
 		if err != nil {
 			logger.ErrorContext(ctx, "failed to load user auth snapshot",
@@ -65,6 +78,17 @@ func RequireAuth(
 				responses.CodeInternal,
 				t,
 				i18n.MsgCommonInternalError,
+				nil,
+			)
+			c.Abort()
+			return
+		}
+		if len(authData.Roles) == 0 {
+			responses.ErrorKey(c.Writer, c.Request,
+				http.StatusForbidden,
+				responses.CodeForbidden,
+				t,
+				i18n.MsgErrCannotAccessAnotherTenant,
 				nil,
 			)
 			c.Abort()
@@ -100,5 +124,5 @@ func extractBearerToken(c *gin.Context) string {
 		return ""
 	}
 
-	return parts[1]
+	return strings.TrimSpace(parts[1])
 }

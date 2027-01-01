@@ -2,6 +2,8 @@
 package academy
 
 import (
+	"context"
+
 	academyhttp "github.com/etkan/server/internal/modules/academy/adapters/http"
 	"github.com/etkan/server/internal/modules/academy/app"
 	"github.com/etkan/server/internal/modules/academy/contracts"
@@ -11,6 +13,7 @@ import (
 	"github.com/etkan/server/internal/shared/contracts/iamreader"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // Module encapsulates the Academy Bounded Context behind a small interface.
@@ -53,4 +56,9 @@ func (m *Module) MountRoutes(v1 *gin.RouterGroup) {
 // SubdomainMiddleware exposes the Academy subdomain guard for other tenant-scoped routes.
 func (m *Module) SubdomainMiddleware() gin.HandlerFunc {
 	return m.handler.ResolveSubdomain()
+}
+
+// AssignRoleByCode assigns a built-in Role by code to a member (wired at composition root).
+func (m *Module) AssignRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
+	return m.service.AssignRoleByCode(ctx, academyID, userID, roleCode)
 }
