@@ -44,6 +44,54 @@ func (q *Queries) CreateAcademy(ctx context.Context, arg CreateAcademyParams) er
 	return err
 }
 
+const deleteAcademyMemberRoles = `-- name: DeleteAcademyMemberRoles :exec
+DELETE FROM academy_member_roles
+WHERE org_id = $1 AND user_id = $2
+`
+
+type DeleteAcademyMemberRolesParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteAcademyMemberRoles(ctx context.Context, arg DeleteAcademyMemberRolesParams) error {
+	_, err := q.db.Exec(ctx, deleteAcademyMemberRoles, arg.OrgID, arg.UserID)
+	return err
+}
+
+const deleteAcademyRole = `-- name: DeleteAcademyRole :execrows
+DELETE FROM academy_roles
+WHERE org_id = $1 AND id = $2 AND is_built_in = false
+`
+
+type DeleteAcademyRoleParams struct {
+	OrgID uuid.UUID
+	ID    uuid.UUID
+}
+
+func (q *Queries) DeleteAcademyRole(ctx context.Context, arg DeleteAcademyRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAcademyRole, arg.OrgID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAcademyRolePermissions = `-- name: DeleteAcademyRolePermissions :exec
+DELETE FROM academy_role_permissions
+WHERE org_id = $1 AND role_id = $2
+`
+
+type DeleteAcademyRolePermissionsParams struct {
+	OrgID  uuid.UUID
+	RoleID uuid.UUID
+}
+
+func (q *Queries) DeleteAcademyRolePermissions(ctx context.Context, arg DeleteAcademyRolePermissionsParams) error {
+	_, err := q.db.Exec(ctx, deleteAcademyRolePermissions, arg.OrgID, arg.RoleID)
+	return err
+}
+
 const getAcademyByID = `-- name: GetAcademyByID :one
 SELECT id, name, slug, status, plan, default_locale, grace_ends_at, created_at, updated_at
 FROM organizations
@@ -114,6 +162,278 @@ func (q *Queries) GetAcademyBySlug(ctx context.Context, slug string) (GetAcademy
 	return i, err
 }
 
+const getAcademyRoleByID = `-- name: GetAcademyRoleByID :one
+SELECT id, org_id, code, name, description, is_built_in, created_at, updated_at
+FROM academy_roles
+WHERE org_id = $1 AND id = $2
+`
+
+type GetAcademyRoleByIDParams struct {
+	OrgID uuid.UUID
+	ID    uuid.UUID
+}
+
+func (q *Queries) GetAcademyRoleByID(ctx context.Context, arg GetAcademyRoleByIDParams) (AcademyRole, error) {
+	row := q.db.QueryRow(ctx, getAcademyRoleByID, arg.OrgID, arg.ID)
+	var i AcademyRole
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Code,
+		&i.Name,
+		&i.Description,
+		&i.IsBuiltIn,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertAcademyMemberRole = `-- name: InsertAcademyMemberRole :exec
+INSERT INTO academy_member_roles (org_id, user_id, role_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (org_id, user_id, role_id) DO NOTHING
+`
+
+type InsertAcademyMemberRoleParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+	RoleID uuid.UUID
+}
+
+func (q *Queries) InsertAcademyMemberRole(ctx context.Context, arg InsertAcademyMemberRoleParams) error {
+	_, err := q.db.Exec(ctx, insertAcademyMemberRole, arg.OrgID, arg.UserID, arg.RoleID)
+	return err
+}
+
+const insertAcademyRole = `-- name: InsertAcademyRole :exec
+INSERT INTO academy_roles (id, org_id, code, name, description, is_built_in, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+`
+
+type InsertAcademyRoleParams struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	Code        string
+	Name        string
+	Description string
+	IsBuiltIn   bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) InsertAcademyRole(ctx context.Context, arg InsertAcademyRoleParams) error {
+	_, err := q.db.Exec(ctx, insertAcademyRole,
+		arg.ID,
+		arg.OrgID,
+		arg.Code,
+		arg.Name,
+		arg.Description,
+		arg.IsBuiltIn,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const insertAcademyRolePermission = `-- name: InsertAcademyRolePermission :exec
+INSERT INTO academy_role_permissions (role_id, org_id, permission_code)
+VALUES ($1, $2, $3)
+`
+
+type InsertAcademyRolePermissionParams struct {
+	RoleID         uuid.UUID
+	OrgID          uuid.UUID
+	PermissionCode string
+}
+
+func (q *Queries) InsertAcademyRolePermission(ctx context.Context, arg InsertAcademyRolePermissionParams) error {
+	_, err := q.db.Exec(ctx, insertAcademyRolePermission, arg.RoleID, arg.OrgID, arg.PermissionCode)
+	return err
+}
+
+const listAcademyMemberRoleRows = `-- name: ListAcademyMemberRoleRows :many
+SELECT amr.user_id, ar.id AS role_id, ar.name AS role_name, arp.permission_code
+FROM academy_member_roles amr
+JOIN academy_roles ar ON ar.id = amr.role_id AND ar.org_id = amr.org_id
+LEFT JOIN academy_role_permissions arp ON arp.role_id = ar.id AND arp.org_id = ar.org_id
+WHERE amr.org_id = $1
+ORDER BY amr.user_id ASC, ar.is_built_in DESC, ar.name ASC
+`
+
+type ListAcademyMemberRoleRowsRow struct {
+	UserID         uuid.UUID
+	RoleID         uuid.UUID
+	RoleName       string
+	PermissionCode *string
+}
+
+func (q *Queries) ListAcademyMemberRoleRows(ctx context.Context, orgID uuid.UUID) ([]ListAcademyMemberRoleRowsRow, error) {
+	rows, err := q.db.Query(ctx, listAcademyMemberRoleRows, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAcademyMemberRoleRowsRow{}
+	for rows.Next() {
+		var i ListAcademyMemberRoleRowsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.RoleID,
+			&i.RoleName,
+			&i.PermissionCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAcademyMemberships = `-- name: ListAcademyMemberships :many
+SELECT user_id, status
+FROM organization_memberships
+WHERE org_id = $1
+ORDER BY created_at ASC
+`
+
+type ListAcademyMembershipsRow struct {
+	UserID uuid.UUID
+	Status string
+}
+
+func (q *Queries) ListAcademyMemberships(ctx context.Context, orgID uuid.UUID) ([]ListAcademyMembershipsRow, error) {
+	rows, err := q.db.Query(ctx, listAcademyMemberships, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAcademyMembershipsRow{}
+	for rows.Next() {
+		var i ListAcademyMembershipsRow
+		if err := rows.Scan(&i.UserID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAcademyRolePermissions = `-- name: ListAcademyRolePermissions :many
+SELECT role_id, permission_code
+FROM academy_role_permissions
+WHERE org_id = $1
+ORDER BY permission_code ASC
+`
+
+type ListAcademyRolePermissionsRow struct {
+	RoleID         uuid.UUID
+	PermissionCode string
+}
+
+func (q *Queries) ListAcademyRolePermissions(ctx context.Context, orgID uuid.UUID) ([]ListAcademyRolePermissionsRow, error) {
+	rows, err := q.db.Query(ctx, listAcademyRolePermissions, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAcademyRolePermissionsRow{}
+	for rows.Next() {
+		var i ListAcademyRolePermissionsRow
+		if err := rows.Scan(&i.RoleID, &i.PermissionCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAcademyRoles = `-- name: ListAcademyRoles :many
+SELECT id, org_id, code, name, description, is_built_in, created_at, updated_at
+FROM academy_roles
+WHERE org_id = $1
+ORDER BY is_built_in DESC, created_at ASC
+`
+
+func (q *Queries) ListAcademyRoles(ctx context.Context, orgID uuid.UUID) ([]AcademyRole, error) {
+	rows, err := q.db.Query(ctx, listAcademyRoles, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AcademyRole{}
+	for rows.Next() {
+		var i AcademyRole
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.Code,
+			&i.Name,
+			&i.Description,
+			&i.IsBuiltIn,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const loadUserAuthRows = `-- name: LoadUserAuthRows :many
+SELECT ar.code AS role_code, arp.permission_code
+FROM academy_member_roles amr
+JOIN organization_memberships om ON om.org_id = amr.org_id AND om.user_id = amr.user_id AND om.status = 'active'
+JOIN users u ON u.id = amr.user_id AND u.status = 'active'
+JOIN academy_roles ar ON ar.id = amr.role_id AND ar.org_id = amr.org_id
+LEFT JOIN academy_role_permissions arp ON arp.role_id = ar.id AND arp.org_id = ar.org_id
+WHERE amr.org_id = $1 AND amr.user_id = $2
+ORDER BY ar.code ASC, arp.permission_code ASC
+`
+
+type LoadUserAuthRowsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+type LoadUserAuthRowsRow struct {
+	RoleCode       string
+	PermissionCode *string
+}
+
+func (q *Queries) LoadUserAuthRows(ctx context.Context, arg LoadUserAuthRowsParams) ([]LoadUserAuthRowsRow, error) {
+	rows, err := q.db.Query(ctx, loadUserAuthRows, arg.OrgID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LoadUserAuthRowsRow{}
+	for rows.Next() {
+		var i LoadUserAuthRowsRow
+		if err := rows.Scan(&i.RoleCode, &i.PermissionCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveAcademy = `-- name: SaveAcademy :execrows
 UPDATE organizations
 SET name = $2,
@@ -143,6 +463,36 @@ func (q *Queries) SaveAcademy(ctx context.Context, arg SaveAcademyParams) (int64
 		arg.Plan,
 		arg.DefaultLocale,
 		arg.GraceEndsAt,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateAcademyRole = `-- name: UpdateAcademyRole :execrows
+UPDATE academy_roles
+SET name = $3,
+    description = $4,
+    updated_at = $5
+WHERE org_id = $1 AND id = $2
+`
+
+type UpdateAcademyRoleParams struct {
+	OrgID       uuid.UUID
+	ID          uuid.UUID
+	Name        string
+	Description string
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) UpdateAcademyRole(ctx context.Context, arg UpdateAcademyRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAcademyRole,
+		arg.OrgID,
+		arg.ID,
+		arg.Name,
+		arg.Description,
 		arg.UpdatedAt,
 	)
 	if err != nil {

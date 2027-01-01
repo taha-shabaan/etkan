@@ -98,6 +98,7 @@ func OpenTestDB(t *testing.T) *TestDB {
 		extMu.Unlock()
 		t.Fatalf("set goose dialect: %v", err)
 	}
+	goose.SetTableName("goose_db_version_" + schemaName)
 	migErr := goose.Up(sqlDB, migrationsDir())
 	_ = sqlDB.Close()
 	extMu.Unlock()

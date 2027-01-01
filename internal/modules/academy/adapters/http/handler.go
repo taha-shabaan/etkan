@@ -14,6 +14,7 @@ import (
 	"github.com/etkan/server/internal/shared/kernel/locale"
 	"github.com/etkan/server/internal/shared/kernel/tenant"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 const (
@@ -25,16 +26,28 @@ const (
 type UseCases interface {
 	RegisterAcademy(ctx context.Context, input app.RegisterAcademyInput) (contracts.AcademyView, error)
 	ResolveSlug(ctx context.Context, slug string) (contracts.AcademyView, error)
+	PermissionCatalog() []domain.PermissionDef
+	ListRoles(ctx context.Context, academyID uuid.UUID) ([]app.RoleView, error)
+	CreateCustomRole(ctx context.Context, academyID uuid.UUID, input app.CreateRoleInput) (app.RoleView, error)
+	UpdateRole(ctx context.Context, academyID, roleID uuid.UUID, input app.UpdateRoleInput) (app.RoleView, error)
+	DeleteCustomRole(ctx context.Context, academyID, roleID uuid.UUID) error
+	SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID, callerIsOwner bool) error
+	ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]app.MemberRoleView, error)
 }
 
-// Handler exposes Academy registration and subdomain-scoped workspace endpoints.
+// Handler exposes Academy registration, subdomain resolution, and RBAC endpoints.
 type Handler struct {
-	svc        UseCases
-	baseDomain string
+	svc            UseCases
+	baseDomain     string
+	authMiddleware []gin.HandlerFunc
 }
 
-func NewHandler(svc UseCases, baseDomain string) *Handler {
-	return &Handler{svc: svc, baseDomain: baseDomain}
+func NewHandler(svc UseCases, baseDomain string, authMiddleware ...gin.HandlerFunc) *Handler {
+	return &Handler{
+		svc:            svc,
+		baseDomain:     baseDomain,
+		authMiddleware: authMiddleware,
+	}
 }
 
 // Mount attaches Academy routes directly under /api/v1.
@@ -44,6 +57,8 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	scoped := v1.Group("/academy")
 	scoped.Use(h.ResolveSubdomain())
 	scoped.GET("/current", h.currentAcademy)
+
+	h.mountRBAC(scoped)
 }
 
 type registerAcademyRequest struct {
