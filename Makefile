@@ -17,6 +17,7 @@ NEXT_PUBLIC_API_URL ?= http://localhost:$(SERVER_PORT)
 .PHONY: help \
 	infra-up infra-down infra-logs infra-reset \
 	dev dev-server dev-server-mem dev-client \
+	stop stop-server stop-client stop-all \
 	migrate-up migrate-down migrate-status migrate-create sqlc \
 	test test-server test-server-fast test-domain test-arch \
 	test-client-typecheck test-client-e2e test-client-e2e-ui \
@@ -79,6 +80,24 @@ dev: infra-up migrate-up ## Start infra, apply migrations, and run Go API (:8080
 	( $(MAKE) dev-server ) & \
 	( $(MAKE) dev-client ) & \
 	wait
+
+stop-server: ## Stop running Go API server (:8080 / etkan-api)
+	@pids=$$(lsof -ti tcp:$(SERVER_PORT) 2>/dev/null || true); \
+	if [ -n "$$pids" ]; then kill $$pids 2>/dev/null || true; fi; \
+	pkill -f "[c]md/etkan-api|[b]in/etkan-api" 2>/dev/null || true; \
+	echo "Stopped Go API server (port $(SERVER_PORT))."
+
+stop-client: ## Stop running Next.js dev servers (:3000 / :3100)
+	@for port in $(CLIENT_PORT) 3100; do \
+		pids=$$(lsof -ti tcp:$$port 2>/dev/null || true); \
+		if [ -n "$$pids" ]; then kill $$pids 2>/dev/null || true; fi; \
+	done; \
+	pkill -f "[n]ext dev" 2>/dev/null || true; \
+	echo "Stopped Next.js client (ports $(CLIENT_PORT), 3100)."
+
+stop: stop-server stop-client ## Stop running Go API server and Next.js client
+
+stop-all: stop infra-down ## Stop Go API, Next.js client, and Docker infrastructure containers
 
 ##@ Database Migrations & Codegen
 migrate-up: ## Apply all pending goose SQL migrations to local Postgres
