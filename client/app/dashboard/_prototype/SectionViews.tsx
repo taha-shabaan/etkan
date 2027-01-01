@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useSession } from "@/components/auth/useSession";
+import { LiveSessionsPanel } from "@/components/teaching/LiveSessionsPanel";
 import { LiveTeachersPanel } from "./LiveTeachersPanel";
 import type { ArProtoActions, EtkanArState, SubjectKey } from "./mock-data-ar";
 import { IconCheck, IconMic, IconPlus, IconSearch, IconVideo } from "./icons";
@@ -21,8 +22,27 @@ export function GroupsSection({
   state: EtkanArState;
   actions: ArProtoActions;
 }) {
+  const session = useSession();
   const [filter, setFilter] = useState<"all" | SubjectKey>("all");
   const list = state.groups.filter((g) => filter === "all" || g.subject === filter);
+
+  if (session.isAuthenticated) {
+    return (
+      <LiveSessionsPanel
+        slug={session.slug}
+        canSchedule={
+          session.hasPermission("groups.manage") ||
+          session.hasPermission("sessions.conduct")
+        }
+        canMarkAttendance={
+          session.hasPermission("groups.manage") ||
+          session.hasPermission("sessions.attendance")
+        }
+        heading="الحلقات والحصص المباشرة"
+        subtitle="متابعة الحصص المباشرة والقادمة، التحويل التلقائي للتوقيت (DST)، وتسجيل الحضور لكل طالب"
+      />
+    );
+  }
 
   return (
     <div className="space-y-5">

@@ -14,6 +14,8 @@ import (
 	academydomain "github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/modules/identity"
 	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
+	"github.com/etkan/server/internal/modules/teaching"
+	teachingpg "github.com/etkan/server/internal/modules/teaching/adapters/postgres"
 	"github.com/etkan/server/internal/platform/clock"
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/etkan/server/internal/platform/events/internalbus"
@@ -73,6 +75,7 @@ type Application struct {
 	Dispatcher   *outbox.Dispatcher
 	Academy      *academy.Module
 	Identity     *identity.Module
+	Teaching     *teaching.Module
 	TokenManager security.TokenManager
 }
 
@@ -151,7 +154,10 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		academyMod.ConfigureRoster(academypg.NewRosterRepository(ports.DB), requireAuthMW)
 	}
 
-	var identityMod *identity.Module
+	var (
+		identityMod *identity.Module
+		teachingMod *teaching.Module
+	)
 	if ports.DB != nil {
 		identityMod = identity.NewModule(
 			identitypg.NewRepository(ports.DB),
@@ -160,6 +166,15 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			securetoken.New(),
 			tokenMgr,
 			academyMod,
+			clk,
+			academyMod.SubdomainMiddleware(),
+			requireAuthMW,
+		)
+		teachingMod = teaching.NewModule(
+			teachingpg.NewRepository(ports.DB),
+			txManager,
+			academyMod.Facade(),
+			outboxStore,
 			clk,
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
@@ -173,6 +188,9 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if identityMod != nil {
 		identityMod.MountRoutes(v1)
 	}
+	if teachingMod != nil {
+		teachingMod.MountRoutes(v1)
+	}
 
 	return &Application{
 		Router:       router,
@@ -181,6 +199,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		Dispatcher:   dispatcher,
 		Academy:      academyMod,
 		Identity:     identityMod,
+		Teaching:     teachingMod,
 		TokenManager: tokenMgr,
 	}, nil
 }

@@ -2,7 +2,12 @@
 // for other Bounded Contexts to depend on (ADR-0008).
 package contracts
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrClassGroupNotFound = errors.New("class group not found")
 
 const (
 	EventAcademyRegistered   = "academy.registered"
@@ -16,6 +21,17 @@ const (
 type Facade interface {
 	GetByID(ctx context.Context, academyID string) (AcademyView, error)
 	ResolveSlug(ctx context.Context, slug string) (AcademyView, error)
+	GetClassGroupSnapshot(ctx context.Context, academyID, groupID string) (ClassGroupSnapshot, error)
+}
+
+type ClassGroupSnapshot struct {
+	ID         string   `json:"id"`
+	AcademyID  string   `json:"academy_id"`
+	Name       string   `json:"name"`
+	Subject    string   `json:"subject"`
+	TeacherID  string   `json:"teacher_id"`
+	Status     string   `json:"status"`
+	StudentIDs []string `json:"student_ids"`
 }
 
 type AcademyView struct {

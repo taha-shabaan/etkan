@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/etkan/server/internal/modules/academy/contracts"
@@ -10,6 +11,7 @@ import (
 	"github.com/etkan/server/internal/shared/contracts/clock"
 	"github.com/etkan/server/internal/shared/contracts/iamreader"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
+	"github.com/etkan/server/internal/shared/kernel/tenant"
 	"github.com/google/uuid"
 )
 
@@ -120,6 +122,52 @@ func (s *Service) ResolveSlug(ctx context.Context, rawSlug string) (contracts.Ac
 		return contracts.AcademyView{}, err
 	}
 	return s.toView(a), nil
+}
+
+func (s *Service) GetClassGroupSnapshot(ctx context.Context, academyID, groupID string) (contracts.ClassGroupSnapshot, error) {
+	acUUID, err := uuid.Parse(strings.TrimSpace(academyID))
+	if err != nil {
+		return contracts.ClassGroupSnapshot{}, contracts.ErrClassGroupNotFound
+	}
+	cgUUID, err := uuid.Parse(strings.TrimSpace(groupID))
+	if err != nil {
+		return contracts.ClassGroupSnapshot{}, contracts.ErrClassGroupNotFound
+	}
+	if s.rosterRepo == nil {
+		return contracts.ClassGroupSnapshot{}, contracts.ErrClassGroupNotFound
+	}
+	var snap contracts.ClassGroupSnapshot
+	scopedCtx := tenant.WithTenantID(ctx, acUUID.String())
+	if err := s.withinTx(scopedCtx, func(txCtx context.Context) error {
+		cg, err := s.rosterRepo.GetClassGroupByID(txCtx, acUUID, cgUUID)
+		if err != nil {
+			if errors.Is(err, domain.ErrClassGroupNotFound) {
+				return contracts.ErrClassGroupNotFound
+			}
+			return err
+		}
+		studentIDs, err := s.rosterRepo.ListGroupStudentIDs(txCtx, acUUID, cgUUID)
+		if err != nil {
+			return err
+		}
+		ids := make([]string, 0, len(studentIDs))
+		for _, id := range studentIDs {
+			ids = append(ids, id.String())
+		}
+		snap = contracts.ClassGroupSnapshot{
+			ID:         cg.ID.String(),
+			AcademyID:  cg.AcademyID.String(),
+			Name:       cg.Name,
+			Subject:    cg.SubjectCode,
+			TeacherID:  cg.TeacherID.String(),
+			Status:     string(cg.Status),
+			StudentIDs: ids,
+		}
+		return nil
+	}); err != nil {
+		return contracts.ClassGroupSnapshot{}, err
+	}
+	return snap, nil
 }
 
 func (s *Service) toView(a *domain.Academy) contracts.AcademyView {

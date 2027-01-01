@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useSession } from "@/components/auth/useSession";
+import { LiveSessionsPanel } from "@/components/teaching/LiveSessionsPanel";
 import {
   getMemberEffectivePermissions,
   protoStoreActions,
@@ -25,6 +27,7 @@ import { INITIAL_AR_STATE } from "@/app/dashboard/_prototype/mock-data-ar";
 type TeacherSection = "sessions" | "students" | "games" | "chat" | "library";
 
 export function TeacherPortal() {
+  const session = useSession();
   const store = useEtkanProtoStore();
   const [section, setSection] = useState<TeacherSection>("sessions");
   const [selectedSessionId, setSelectedSessionId] = useState(
@@ -39,10 +42,26 @@ export function TeacherPortal() {
   const memberRoles = store.roles.filter((r) => member.roleIds.includes(r.id));
   const perms = getMemberEffectivePermissions(store, member.id);
 
-  const canManageGroups = perms.has("groups.manage");
-  const canPublishLibrary = perms.has("library.publish");
-  const canAssignGames = perms.has("games.assign");
-  const canViewAllGroups = perms.has("groups.view_all");
+  const isLive = session.isAuthenticated && Boolean(session.me);
+  const canManageGroups = isLive
+    ? session.hasPermission("groups.manage")
+    : perms.has("groups.manage");
+  const canPublishLibrary = isLive
+    ? session.hasPermission("library.publish")
+    : perms.has("library.publish");
+  const canAssignGames = isLive
+    ? session.hasPermission("games.assign")
+    : perms.has("games.assign");
+  const canViewAllGroups = isLive
+    ? session.hasPermission("groups.view_all")
+    : perms.has("groups.view_all");
+  const canScheduleLive =
+    session.hasPermission("groups.manage") ||
+    session.hasPermission("sessions.conduct");
+  const canMarkAttendanceLive =
+    session.hasPermission("groups.manage") ||
+    session.hasPermission("sessions.attendance");
+  const activePermsCount = isLive ? (session.me?.permissions.length ?? 0) : perms.size;
 
   const activeSession =
     store.teacherSessions.find((s) => s.id === selectedSessionId) ??
@@ -92,9 +111,9 @@ export function TeacherPortal() {
               إ
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-neutral-900">
-                أكاديمية النور
-              </p>
+              <span className="truncate text-sm font-semibold text-neutral-900">
+                {isLive ? session.me!.academy.name : "أكاديمية النور"}
+              </span>
               <p className="truncate text-[11px] text-emerald-700 font-medium">
                 بوابة المدرس
               </p>
@@ -152,33 +171,50 @@ export function TeacherPortal() {
           </div>
         </div>
 
-        {/* Active Teacher Profile + Switcher for Testing RBAC */}
+        {/* Active Teacher Profile (real session when authenticated, RBAC preview switcher otherwise) */}
         <div className="border-t border-neutral-100 px-2 pt-3 space-y-2">
           <div>
-            <p className="text-xs font-medium text-neutral-900">{member.name}</p>
+            <p className="text-xs font-medium text-neutral-900">
+              {isLive
+                ? `${session.me!.user.first_name} ${session.me!.user.last_name}`.trim() ||
+                  session.me!.user.email ||
+                  "مدرس الأكاديمية"
+                : member.name}
+            </p>
             <div className="mt-1 flex flex-wrap gap-1">
-              {memberRoles.map((r) => (
-                <span
-                  key={r.id}
-                  className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700"
-                >
-                  {r.name}
-                </span>
-              ))}
+              {isLive
+                ? session.me!.roles.map((r) => (
+                    <span
+                      key={r}
+                      className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700"
+                    >
+                      {r}
+                    </span>
+                  ))
+                : memberRoles.map((r) => (
+                    <span
+                      key={r.id}
+                      className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700"
+                    >
+                      {r.name}
+                    </span>
+                  ))}
             </div>
           </div>
-          <select
-            value={member.id}
-            onChange={(e) => protoStoreActions.setActiveTeacherPreview(e.target.value)}
-            className="w-full rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] text-neutral-600"
-            title="بدّل العضو لتجربة صلاحيات الأدوار"
-          >
-            {store.members.map((m) => (
-              <option key={m.id} value={m.id}>
-                معاينة كـ: {m.name}
-              </option>
-            ))}
-          </select>
+          {!isLive && (
+            <select
+              value={member.id}
+              onChange={(e) => protoStoreActions.setActiveTeacherPreview(e.target.value)}
+              className="w-full rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] text-neutral-600"
+              title="بدّل العضو لتجربة صلاحيات الأدوار"
+            >
+              {store.members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  معاينة كـ: {m.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </aside>
 
@@ -195,7 +231,7 @@ export function TeacherPortal() {
                   : "حلقاتك وطلبتك فقط (عزل كامل بين المدرسين)"}
               </span>
               <span className="text-neutral-300">|</span>
-              <span>الصلاحيات المفعّلة: {perms.size}</span>
+              <span>الصلاحيات المفعّلة: {activePermsCount}</span>
             </div>
             <Link
               href="/dashboard?section=roles"
@@ -211,8 +247,18 @@ export function TeacherPortal() {
             </div>
           )}
 
-          {/* SECTION 1: Live Sessions + Attendance + 3-Part Quran / 4-Skill Arabic Log */}
-          {section === "sessions" && (
+          {/* SECTION 1: Live Sessions + Attendance (real API when authenticated, demo prototype otherwise) */}
+          {section === "sessions" && isLive && (
+            <LiveSessionsPanel
+              slug={session.slug}
+              canSchedule={canScheduleLive}
+              canMarkAttendance={canMarkAttendanceLive}
+              heading="حصصي اليوم"
+              subtitle="افتح رابط الحصة، بدّل المنطقة الزمنية (DST)، وسجّل الحضور لكل طالب بشكل مستقل"
+            />
+          )}
+
+          {section === "sessions" && !isLive && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
