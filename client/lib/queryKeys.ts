@@ -31,4 +31,8 @@ export const queryKeys = {
     ["gamification", "profile", slug ?? "default", studentId ?? "me"] as const,
   gamificationLeaderboard: (slug: string | null) =>
     ["gamification", "leaderboard", slug ?? "default"] as const,
+  libraryItems: (slug: string | null, scope?: string, subject?: string, contentType?: string) =>
+    ["library", "items", slug ?? "default", scope ?? "all", subject ?? "all", contentType ?? "all"] as const,
+  libraryStorage: (slug: string | null) =>
+    ["library", "storage", slug ?? "default"] as const,
 };

@@ -402,6 +402,27 @@ export interface LeaderboardEntryView {
   rank: number;
 }
 
+export interface LibraryItemView {
+  id: string;
+  academy_id?: string;
+  scope: "platform" | "academy";
+  subject_code: string;
+  content_type: "book_pdf" | "article";
+  audience: "all_members" | "teachers_only";
+  title: string;
+  description: string;
+  article_body?: string;
+  file_url?: string;
+  file_size_bytes?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LibraryStorageUsageView {
+  used_bytes: number;
+  quota_bytes: number;
+}
+
 export const api = {
   getCurrentAcademy: (slug?: string | null, locale?: "ar" | "en") =>
     apiFetch<{ academy: AcademyView; request_locale: "ar" | "en"; direction: "rtl" | "ltr" }>(
@@ -844,6 +865,64 @@ export const api = {
 
   getGamificationLeaderboard: (slug?: string | null) =>
     apiFetch<{ leaderboard: LeaderboardEntryView[] }>("/academy/gamification/leaderboard", {
+      academySlug: slug,
+    }),
+
+  listLibraryItems: (
+    params: { scope?: string; subject_code?: string; content_type?: string } = {},
+    slug?: string | null
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.scope) qs.set("scope", params.scope);
+    if (params.subject_code) qs.set("subject_code", params.subject_code);
+    if (params.content_type) qs.set("content_type", params.content_type);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ items: LibraryItemView[] }>(`/academy/library/items${suffix}`, {
+      academySlug: slug,
+    });
+  },
+
+  publishLibraryArticle: (
+    input: {
+      subject_code: string;
+      audience: "all_members" | "teachers_only";
+      title: string;
+      description?: string;
+      article_body: string;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<LibraryItemView>("/academy/library/articles", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  uploadLibraryBookPDF: (
+    input: {
+      subject_code: string;
+      audience: "all_members" | "teachers_only";
+      title: string;
+      description?: string;
+      file: File;
+    },
+    slug?: string | null
+  ) => {
+    const form = new FormData();
+    form.append("subject_code", input.subject_code);
+    form.append("audience", input.audience);
+    form.append("title", input.title);
+    if (input.description) form.append("description", input.description);
+    form.append("file", input.file);
+    return apiFetch<LibraryItemView>("/academy/library/books", {
+      method: "POST",
+      body: form,
+      academySlug: slug,
+    });
+  },
+
+  getLibraryStorageUsage: (slug?: string | null) =>
+    apiFetch<LibraryStorageUsageView>("/academy/library/storage-usage", {
       academySlug: slug,
     }),
 };
