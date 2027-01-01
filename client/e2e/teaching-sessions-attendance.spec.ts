@@ -232,24 +232,18 @@ async function mockAuthenticatedTeachingApi(page: Page) {
 }
 
 test.describe("ClassGroups, Live Sessions & Per-Student Attendance (Ticket 05)", () => {
-  test("displays demo prototype in Arabic RTL when unauthenticated", async ({ page }) => {
+  test("shows sign-in gate in Arabic RTL on /teachers and /dashboard when unauthenticated", async ({ page }) => {
     await page.goto("/teachers");
 
     await expect(page.locator("[dir='rtl']").first()).toBeVisible();
-    await expect(page.getByRole("heading", { name: "حصصي اليوم" })).toBeVisible();
-    await expect(page.getByText("مباشر الآن")).toBeVisible();
+    await expect(page.getByTestId("auth-required-card")).toBeVisible();
     await expect(
-      page.getByText("حضور الطلبة (غياب طالب لا يلغي الحلقة للباقين)")
+      page.getByRole("heading", { name: "سجّل الدخول إلى بوابة المعلم" })
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "غائب" }).first().click();
-    await expect(page.getByText("مباشر الآن")).toBeVisible();
-
-    // Verify /dashboard ClassGroups section displays 1-on-1 & small-group ClassGroups
     await page.goto("/dashboard?section=groups");
-    await expect(
-      page.getByRole("heading", { name: "الحلقات والجروبات" })
-    ).toBeVisible();
+    await expect(page.locator("[dir='rtl']").first()).toBeVisible();
+    await expect(page.getByTestId("auth-required-card")).toBeVisible();
   });
 
   test("wires live teaching API on /teachers: timezone DST switch, 409 overlap error, attendance independence, and start/complete lifecycle", async ({

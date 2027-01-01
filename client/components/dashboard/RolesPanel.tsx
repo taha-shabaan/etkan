@@ -4,9 +4,10 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, type RoleView } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
-import { IconCheck, IconPlus } from "./icons";
+import { IconCheck, IconPlus } from "@/components/ui/icons";
+import { EmptyState, ErrorAlert, LoadingSkeleton } from "@/components/ui/StateBlocks";
 
-export function LiveRolesPanel({ slug }: { slug: string | null }) {
+export function RolesPanel({ slug }: { slug: string | null }) {
   const queryClient = useQueryClient();
   const [subTab, setSubTab] = useState<"roles" | "members">("roles");
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
@@ -110,21 +111,19 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
   });
 
   if (rolesQuery.isLoading) {
-    return (
-      <div className="space-y-3" aria-busy="true">
-        <div className="h-14 animate-pulse rounded-xl bg-neutral-200/70" />
-        <div className="h-64 animate-pulse rounded-xl bg-neutral-200/70" />
-      </div>
-    );
+    return <LoadingSkeleton rows={4} />;
   }
 
   if (rolesQuery.isError) {
     return (
-      <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">
-        {rolesQuery.error instanceof ApiError
-          ? rolesQuery.error.message
-          : "تعذّر تحميل الأدوار والصلاحيات."}
-      </div>
+      <ErrorAlert
+        message={
+          rolesQuery.error instanceof ApiError
+            ? rolesQuery.error.message
+            : "تعذّر تحميل الأدوار والصلاحيات."
+        }
+        onRetry={() => rolesQuery.refetch()}
+      />
     );
   }
 
@@ -153,16 +152,16 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight text-neutral-900">
+          <h2 className="text-lg font-semibold tracking-tight text-neutral-950">
             الأدوار والصلاحيات (RBAC)
           </h2>
-          <p className="mt-0.5 text-sm text-neutral-500">
-            بيانات حيّة متزامنة مع قاعدة البيانات — 5 أدوار أساسية محمية + أدوار مخصصة متعددة
+          <p className="mt-0.5 text-xs text-neutral-500">
+            5 أدوار أساسية محمية + أدوار مخصصة متعددة من قائمة الصلاحيات المعتمدة
           </p>
         </div>
         <button
           type="button"
-          data-testid="live-rbac-new-role-btn"
+          data-testid="rbac-new-role-btn"
           onClick={() => {
             setSubTab("roles");
             setShowNewForm((v) => !v);
@@ -178,7 +177,7 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
           className={`rounded-lg border px-4 py-2 text-xs ${
             notice.kind === "ok"
               ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
-              : "border-red-200 bg-red-50 text-red-800"
+              : "border-rose-200 bg-rose-50 text-rose-800"
           }`}
         >
           {notice.text}
@@ -198,17 +197,18 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
             <input
               type="text"
               required
+              data-testid="rbac-new-role-name"
               placeholder="اسم الدور (مثال: مشرف تجويد)"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              className="rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+              className="rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-emerald-600"
             />
             <input
               type="text"
               placeholder="وصف مختصر"
               value={newDesc}
               onChange={(e) => setNewDesc(e.target.value)}
-              className="rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+              className="rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-emerald-600"
             />
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -244,6 +244,7 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
             </button>
             <button
               type="submit"
+              data-testid="rbac-save-custom-role"
               disabled={createMutation.isPending}
               className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
             >
@@ -268,6 +269,7 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
         </button>
         <button
           type="button"
+          data-testid="rbac-tab-members"
           onClick={() => setSubTab("members")}
           className={`relative px-3.5 py-2.5 font-medium cursor-pointer ${
             subTab === "members" ? "text-neutral-950" : "text-neutral-500 hover:text-neutral-900"
@@ -319,7 +321,7 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
                   type="button"
                   disabled={deleteMutation.isPending}
                   onClick={() => deleteMutation.mutate(activeRole.id)}
-                  className="rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 cursor-pointer"
+                  className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs text-rose-700 hover:bg-rose-50 cursor-pointer"
                 >
                   حذف الدور
                 </button>
@@ -334,9 +336,7 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
             <div className="space-y-4">
               {Object.entries(groupedCatalog).map(([group, perms]) => (
                 <div key={group} className="space-y-2">
-                  <h4 className="font-mono text-[11px] font-medium text-neutral-500">
-                    {group}
-                  </h4>
+                  <h4 className="font-mono text-[11px] font-medium text-neutral-500">{group}</h4>
                   <div className="grid gap-2 sm:grid-cols-2">
                     {perms.map((perm) => {
                       const enabled = activeRole.permissions.includes(perm.code);
@@ -375,26 +375,41 @@ export function LiveRolesPanel({ slug }: { slug: string | null }) {
 
       {subTab === "members" && (
         <div className="space-y-3">
-          {membersQuery.isLoading && (
-            <div className="h-32 animate-pulse rounded-xl bg-neutral-200/70" />
+          {membersQuery.isLoading && <LoadingSkeleton rows={3} />}
+          {membersQuery.isError && (
+            <ErrorAlert
+              message={
+                membersQuery.error instanceof ApiError
+                  ? membersQuery.error.message
+                  : "تعذّر تحميل قائمة الأعضاء."
+              }
+              onRetry={() => membersQuery.refetch()}
+            />
           )}
+          {!membersQuery.isLoading &&
+            !membersQuery.isError &&
+            (membersQuery.data?.members ?? []).length === 0 && (
+              <EmptyState
+                title="لا يوجد أعضاء مسجّلون بعد"
+                description="أرسل روابط الدعوة من تبويب المعلمين لتعيين أدوار متعددة للأعضاء."
+              />
+            )}
           {(membersQuery.data?.members ?? []).map((member) => (
             <div
               key={member.user_id}
+              data-testid={`rbac-member-${member.user_id}`}
               className="rounded-xl border border-neutral-200/80 bg-white p-4"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p dir="ltr" className="truncate font-mono text-xs font-medium text-neutral-900">
-                    {member.user_id}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-neutral-500">
-                    الحالة: {member.status} · إجمالي الصلاحيات الفعلية:{" "}
-                    <span className="tabular-nums font-medium text-neutral-800">
-                      {member.effective_permissions.length}
-                    </span>
-                  </p>
-                </div>
+              <div className="min-w-0">
+                <p dir="ltr" className="truncate font-mono text-xs font-medium text-neutral-900">
+                  {member.user_id}
+                </p>
+                <p className="mt-0.5 text-[11px] text-neutral-500">
+                  الحالة: {member.status} · إجمالي الصلاحيات الفعلية:{" "}
+                  <span className="tabular-nums font-medium text-neutral-800">
+                    {member.effective_permissions.length}
+                  </span>
+                </p>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5">
                 {roles.map((r) => {

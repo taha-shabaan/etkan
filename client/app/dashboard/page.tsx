@@ -1,14 +1,17 @@
-// THROWAWAY UI PROTOTYPE
-// Plan: Three radically different variants of the Etkan Academy & Teacher Dashboard,
-// switchable via ?variant= (A, B, C) and a floating bottom bar, on the existing /dashboard route.
-
 import { Suspense } from "react";
-import { DashboardPrototypeShell } from "./_prototype/DashboardPrototypeShell";
+import { AcademyWorkspace } from "@/components/dashboard/AcademyWorkspace";
+import { LoadingSkeleton } from "@/components/ui/StateBlocks";
 
 export default function DashboardPage() {
   return (
-    <Suspense fallback={<div className="p-8 text-sm text-zinc-500">Loading dashboard prototype...</div>}>
-      <DashboardPrototypeShell />
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-5xl px-6 py-10">
+          <LoadingSkeleton rows={4} />
+        </div>
+      }
+    >
+      <AcademyWorkspace />
     </Suspense>
   );
 }

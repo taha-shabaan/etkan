@@ -1,6 +1,17 @@
-// THROWAWAY UI PROTOTYPE — Teacher Portal (Variant A Linear Sidebar style, wired live to RBAC store)
-import { TeacherPortal } from "./_prototype/TeacherPortal";
+import { Suspense } from "react";
+import { TeacherWorkspace } from "@/components/teachers/TeacherWorkspace";
+import { LoadingSkeleton } from "@/components/ui/StateBlocks";
 
 export default function TeachersPage() {
-  return <TeacherPortal />;
+  return (
+    <Suspense
+      fallback={
+        <div className="mx-auto max-w-5xl px-6 py-10">
+          <LoadingSkeleton rows={4} />
+        </div>
+      }
+    >
+      <TeacherWorkspace />
+    </Suspense>
+  );
 }

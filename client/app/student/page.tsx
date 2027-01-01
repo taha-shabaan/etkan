@@ -1,16 +1,17 @@
 import { Suspense } from "react";
-import { StudentPortal } from "./_prototype/StudentPortal";
+import { StudentWorkspace } from "@/components/student/StudentWorkspace";
+import { LoadingSkeleton } from "@/components/ui/StateBlocks";
 
 export default function StudentPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#FAFAFA] text-sm text-neutral-500">
-          جارٍ التحميل...
+        <div className="mx-auto max-w-5xl px-6 py-10">
+          <LoadingSkeleton rows={4} />
         </div>
       }
     >
-      <StudentPortal />
+      <StudentWorkspace />
     </Suspense>
   );
 }

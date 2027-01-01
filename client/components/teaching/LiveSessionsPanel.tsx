@@ -12,7 +12,7 @@ import {
   type SessionView,
 } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
-import { IconPlus, IconVideo } from "@/app/dashboard/_prototype/icons";
+import { IconPlus, IconVideo } from "@/components/ui/icons";
 
 const COMMON_TIMEZONES = [
   { value: "Africa/Cairo", label: "القاهرة (Africa/Cairo)" },
