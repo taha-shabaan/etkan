@@ -18,6 +18,8 @@ import (
 	"github.com/etkan/server/internal/modules/curriculum"
 	currpg "github.com/etkan/server/internal/modules/curriculum/adapters/postgres"
 	currdomain "github.com/etkan/server/internal/modules/curriculum/domain"
+	"github.com/etkan/server/internal/modules/gamification"
+	gampg "github.com/etkan/server/internal/modules/gamification/adapters/postgres"
 	"github.com/etkan/server/internal/modules/identity"
 	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
 	"github.com/etkan/server/internal/modules/teaching"
@@ -93,6 +95,7 @@ type Application struct {
 	Teaching      *teaching.Module
 	Communication *communication.Module
 	Curriculum    *curriculum.Module
+	Gamification  *gamification.Module
 	TokenManager  security.TokenManager
 }
 
@@ -183,6 +186,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		teachingMod *teaching.Module
 		commMod     *communication.Module
 		currMod     *curriculum.Module
+		gamMod      *gamification.Module
 	)
 	storageClient := ports.Storage
 	if storageClient == nil {
@@ -256,6 +260,14 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)
+		gamMod = gamification.NewModule(
+			gampg.NewRepository(ports.DB),
+			txManager,
+			identityMod.Facade(),
+			clk,
+			academyMod.SubdomainMiddleware(),
+			requireAuthMW,
+		)
 	}
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
@@ -274,6 +286,9 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if currMod != nil {
 		currMod.MountRoutes(v1)
 	}
+	if gamMod != nil {
+		gamMod.MountRoutes(v1)
+	}
 
 	return &Application{
 		Router:        router,
@@ -285,6 +300,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		Teaching:      teachingMod,
 		Communication: commMod,
 		Curriculum:    currMod,
+		Gamification:  gamMod,
 		TokenManager:  tokenMgr,
 	}, nil
 }

@@ -4,6 +4,7 @@ import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useSession } from "@/components/auth/useSession";
 import { ProgressLogComposer } from "@/components/curriculum/ProgressLogComposer";
+import { ChallengeAssignerCard } from "@/components/gamification/ChallengeAssignerCard";
 import { LiveSessionsPanel } from "@/components/teaching/LiveSessionsPanel";
 import { MeetingConnectionsCard } from "@/components/teaching/MeetingConnectionsCard";
 import {
@@ -676,7 +677,11 @@ export function TeacherPortal() {
           )}
 
           {/* SECTION 3: Assign Mini-Game Challenge */}
-          {section === "games" && (
+          {section === "games" && isLive && (
+            <ChallengeAssignerCard slug={session.slug} canAssign={canAssignGames} />
+          )}
+
+          {section === "games" && !isLive && (
             <div className="space-y-5">
               <div>
                 <h1 className="text-xl font-semibold text-neutral-950">
