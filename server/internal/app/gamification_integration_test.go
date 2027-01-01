@@ -246,4 +246,80 @@ func TestGamificationTemplatesIdempotentXPStreakAndPrivacy(t *testing.T) {
 	if cCount != 0 || pCount != 0 {
 		t.Fatalf("RLS leak across Academies: challenges=%d profiles=%d", cCount, pCount)
 	}
+
+	// 10. Validation & FK edge cases (no 500s on bad references or invalid inputs).
+	for _, tc := range []struct {
+		label      string
+		method     string
+		path       string
+		tok        string
+		body       string
+		wantStatus int
+	}{
+		{"invalid template", http.MethodPost, "/api/v1/academy/gamification/challenges", teacherTok, `{"subject_code":"quran","template":"bogus","title":"t","content_payload":{}}`, http.StatusBadRequest},
+		{"xp > 500", http.MethodPost, "/api/v1/academy/gamification/challenges", teacherTok, `{"subject_code":"quran","template":"sequence","title":"t","xp_reward":501,"content_payload":{"items":["a","b"]}}`, http.StatusBadRequest},
+		{"foreign student FK -> 404 not 500", http.MethodPost, "/api/v1/academy/gamification/challenges", teacherTok, `{"subject_code":"quran","template":"sequence","title":"t","assigned_student_id":"` + uuid.NewString() + `","content_payload":{"items":["a","b"]}}`, http.StatusNotFound},
+		{"score > 100", http.MethodPost, "/api/v1/academy/gamification/challenges/" + arabicMatch.ID.String() + "/complete", childTok, `{"score_percent":101}`, http.StatusBadRequest},
+		{"non-existent challenge -> 404", http.MethodPost, "/api/v1/academy/gamification/challenges/" + uuid.NewString() + "/complete", childTok, `{"score_percent":100}`, http.StatusNotFound},
+		{"student cannot award attendance XP -> 403", http.MethodPost, "/api/v1/academy/gamification/attendance/" + uuid.NewString() + "/award", childTok, `{"student_id":"` + childID.String() + `"}`, http.StatusForbidden},
+		{"other student cannot read child profile -> 403", http.MethodGet, "/api/v1/academy/gamification/profile?student_id=" + childID.String(), otherStudentTok, "", http.StatusForbidden},
+		{"other student cannot update child privacy -> 403", http.MethodPatch, "/api/v1/academy/gamification/profile/privacy", otherStudentTok, `{"student_id":"` + childID.String() + `","leaderboard_opt_in":false,"display_mode":"pseudonym"}`, http.StatusForbidden},
+	} {
+		r := doReq(hostA, tc.method, tc.path, tc.tok, tc.body)
+		r.Body.Close()
+		if r.StatusCode != tc.wantStatus {
+			t.Fatalf("%s: expected %d, got %d", tc.label, tc.wantStatus, r.StatusCode)
+		}
+	}
+
+	// 11. Practice challenge awards XP once per calendar day, and awards again next day!
+	pReplaySameDay := doReq(hostA, http.MethodPost, "/api/v1/academy/gamification/challenges/"+arabicMatch.ID.String()+"/complete", childTok, `{"score_percent":100}`)
+	var pSame gamapp.CompletionResult
+	if err := json.NewDecoder(pReplaySameDay.Body).Decode(&pSame); err != nil {
+		t.Fatalf("decode practice same day: %v", err)
+	}
+	pReplaySameDay.Body.Close()
+	if !pSame.AlreadyAwarded || pSame.XPAwarded != 0 {
+		t.Fatalf("expected same-day practice replay -> already_awarded=true, got %+v", pSame)
+	}
+	clk.Advance(24 * time.Hour)
+	pNextDay := doReq(hostA, http.MethodPost, "/api/v1/academy/gamification/challenges/"+arabicMatch.ID.String()+"/complete", childTok, `{"score_percent":100}`)
+	var pNext gamapp.CompletionResult
+	if err := json.NewDecoder(pNextDay.Body).Decode(&pNext); err != nil {
+		t.Fatalf("decode practice next day: %v", err)
+	}
+	pNextDay.Body.Close()
+	if pNext.AlreadyAwarded || pNext.XPAwarded != 50 || pNext.Profile.CurrentStreak != 3 {
+		t.Fatalf("expected next-day practice award +50 XP & streak=3, got %+v", pNext)
+	}
+
+	// 12. Opting out of leaderboard removes student from GET /leaderboard.
+	optOut := doReq(hostA, http.MethodPatch, "/api/v1/academy/gamification/profile/privacy", childTok, `{"leaderboard_opt_in":false,"display_mode":"pseudonym"}`)
+	optOut.Body.Close()
+	lbEmpty := doReq(hostA, http.MethodGet, "/api/v1/academy/gamification/leaderboard", childTok, "")
+	var lbEmptyBody struct {
+		Leaderboard []gamdomain.LeaderboardEntry `json:"leaderboard"`
+	}
+	if err := json.NewDecoder(lbEmpty.Body).Decode(&lbEmptyBody); err != nil {
+		t.Fatalf("decode empty lb: %v", err)
+	}
+	lbEmpty.Body.Close()
+	if len(lbEmptyBody.Leaderboard) != 0 {
+		t.Fatalf("expected opted-out student removed from leaderboard, got %+v", lbEmptyBody.Leaderboard)
+	}
+
+	// 13. Composite FK ON DELETE SET NULL (challenge_id) succeeds without violating org_id NOT NULL.
+	if _, err := pool.Exec(t.Context(), `DELETE FROM gamification_challenges WHERE org_id = $1 AND id = $2`, acAID, quranSeq.ID); err != nil {
+		t.Fatalf("expected deleting challenge with completions to SET NULL challenge_id cleanly, got %v", err)
+	}
+
+	// 14. Unlinking Guardian immediately revokes Guardian access to Child's gamification profile.
+	if _, err := pool.Exec(t.Context(), `DELETE FROM identity_guardian_children WHERE org_id = $1 AND guardian_user_id = $2 AND child_user_id = $3`, acAID, guardianID, childID); err != nil {
+		t.Fatalf("unlink guardian: %v", err)
+	}
+	gAfterUnlink := doReq(hostA, http.MethodGet, "/api/v1/academy/gamification/profile?student_id="+childID.String(), guardianTok, "")
+	gAfterUnlink.Body.Close()
+	if gAfterUnlink.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected unlinked guardian profile read -> 403, got %d", gAfterUnlink.StatusCode)
+	}
 }

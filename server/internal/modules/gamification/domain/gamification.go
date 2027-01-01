@@ -43,6 +43,7 @@ var (
 	ErrInvalidScore          = errors.New("score_percent must be between 0 and 100")
 	ErrInvalidContentPayload = errors.New("invalid mini-game content payload")
 	ErrInvalidDisplayMode    = errors.New("display_mode must be real_name or pseudonym")
+	ErrInvalidReference      = errors.New("referenced student or class group does not exist in this academy")
 )
 
 type Challenge struct {

@@ -10,6 +10,7 @@ import (
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -23,8 +24,16 @@ func NewRepository(pool *database.Pool) *Repository {
 	return &Repository{q: sqlcgen.New(pool)}
 }
 
+func mapPGError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return domain.ErrInvalidReference
+	}
+	return err
+}
+
 func (r *Repository) CreateChallenge(ctx context.Context, c *domain.Challenge) error {
-	return r.q.CreateChallenge(ctx, sqlcgen.CreateChallengeParams{
+	return mapPGError(r.q.CreateChallenge(ctx, sqlcgen.CreateChallengeParams{
 		ID:                c.ID,
 		OrgID:             c.AcademyID,
 		SubjectCode:       c.SubjectCode,
@@ -38,7 +47,7 @@ func (r *Repository) CreateChallenge(ctx context.Context, c *domain.Challenge) e
 		CreatedBy:         c.CreatedBy,
 		Status:            c.Status,
 		CreatedAt:         c.CreatedAt.UTC(),
-	})
+	}))
 }
 
 func (r *Repository) GetChallengeByID(ctx context.Context, academyID, challengeID uuid.UUID) (*domain.Challenge, error) {
@@ -88,7 +97,7 @@ func (r *Repository) EnsureAndLockProfile(ctx context.Context, academyID, studen
 		Pseudonym: defaultPseudonym,
 		UpdatedAt: now.UTC(),
 	}); err != nil {
-		return nil, err
+		return nil, mapPGError(err)
 	}
 	row, err := r.q.LockProfile(ctx, sqlcgen.LockProfileParams{
 		OrgID:     academyID,
@@ -128,7 +137,7 @@ func (r *Repository) UpdateProfilePrivacy(ctx context.Context, academyID, studen
 		Pseudonym: pseudonym,
 		UpdatedAt: now.UTC(),
 	}); err != nil {
-		return nil, err
+		return nil, mapPGError(err)
 	}
 	row, err := r.q.UpdateProfilePrivacy(ctx, sqlcgen.UpdateProfilePrivacyParams{
 		OrgID:            academyID,

@@ -201,4 +201,116 @@ test.describe("Gamification Layer & 3 Mini-Game Templates (Ticket 08)", () => {
     await page.getByTestId("leaderboard-mode-pseudonym").click();
     await expect(page.getByTestId("leaderboard-list")).toContainText("فارس القرآن");
   });
+
+  test("shows idempotent replay notice when replaying an already-completed challenge", async ({
+    page,
+  }) => {
+    const CH_ID = "01950000-0000-7000-8000-000000000802";
+    await page.route("**/api/v1/academy/identity/me", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          user: {
+            id: CHILD_ID,
+            username: "youssef_1",
+            first_name: "يوسف",
+            last_name: "علي",
+            is_child: true,
+            status: "active",
+          },
+          user_type: "child_profile",
+          roles: ["student"],
+          permissions: ["chat.own", "library.read"],
+          academy: {
+            id: ACADEMY_ID,
+            name: "أكاديمية النور",
+            slug: "alnoor",
+            subdomain: "alnoor.etkan.com",
+            plan: "starter",
+            status: "active",
+            default_locale: "ar",
+            direction: "rtl",
+          },
+        }),
+      });
+    });
+
+    await page.route("**/api/v1/academy/gamification/**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("/complete")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            already_awarded: true,
+            xp_awarded: 0,
+            profile: {
+              academy_id: ACADEMY_ID,
+              student_id: CHILD_ID,
+              total_xp: 60,
+              level: 1,
+              current_streak: 1,
+              longest_streak: 1,
+              leaderboard_opt_in: true,
+              display_mode: "pseudonym",
+              pseudonym: "فارس القرآن",
+              badges: [{ code: "first_challenge", earned_at: "2027-05-01T10:05:00Z" }],
+            },
+          }),
+        });
+        return;
+      }
+      if (url.includes("/challenges")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            challenges: [
+              {
+                id: CH_ID,
+                academy_id: ACADEMY_ID,
+                subject_code: "arabic",
+                template: "match",
+                title: "مطابقة المفردات",
+                content_payload: { pairs: [] },
+                xp_reward: 50,
+                is_practice: false,
+                created_by: TEACHER_ID,
+                status: "active",
+                created_at: "2027-05-01T10:00:00Z",
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.includes("/profile")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            academy_id: ACADEMY_ID,
+            student_id: CHILD_ID,
+            total_xp: 60,
+            level: 1,
+            current_streak: 1,
+            longest_streak: 1,
+            leaderboard_opt_in: true,
+            display_mode: "pseudonym",
+            pseudonym: "فارس القرآن",
+            badges: [{ code: "first_challenge", earned_at: "2027-05-01T10:05:00Z" }],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ leaderboard: [] }) });
+    });
+
+    await page.goto("http://alnoor.localhost:3100/student");
+    await page.getByRole("button", { name: "الألعاب التعليمية" }).click();
+    await page.getByTestId(`challenge-complete-${CH_ID}`).click();
+    await expect(page.getByTestId("gamification-notice")).toContainText("لا تُحتسب النقاط مرتين");
+    await expect(page.getByTestId("gamification-xp")).toHaveText("60");
+  });
 });
