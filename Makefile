@@ -10,7 +10,7 @@ SQLC := $(shell command -v sqlc 2>/dev/null || echo "$(HOME)/go/bin/sqlc")
 DATABASE_URL ?= postgres://etkan:etkan@localhost:5436/etkan?sslmode=disable
 REDIS_URL ?= redis://localhost:6380/0
 APP_BASE_DOMAIN ?= etkan.com
-SERVER_PORT ?= 8080
+SERVER_PORT ?= 8090
 CLIENT_PORT ?= 3000
 NEXT_PUBLIC_API_URL ?= http://localhost:$(SERVER_PORT)
 
@@ -51,7 +51,7 @@ infra-reset: ## Stop containers and WIPE local Postgres/MinIO volumes
 	cd $(SERVER_DIR) && docker compose down -v
 
 ##@ Development (Run Server & Client)
-dev-server: ## Run Go API server (:8080) connected to local Postgres + Redis
+dev-server: ## Run Go API server (:8090) connected to local Postgres + Redis
 	cd $(SERVER_DIR) && \
 		APP_ENV=development \
 		APP_BASE_DOMAIN=$(APP_BASE_DOMAIN) \
@@ -60,7 +60,7 @@ dev-server: ## Run Go API server (:8080) connected to local Postgres + Redis
 		REDIS_URL="$(REDIS_URL)" \
 		go run ./cmd/etkan-api
 
-dev-server-mem: ## Run Go API server (:8080) in fast in-memory mode (no Docker required)
+dev-server-mem: ## Run Go API server (:8090) in fast in-memory mode (no Docker required)
 	cd $(SERVER_DIR) && \
 		APP_ENV=development \
 		APP_BASE_DOMAIN=$(APP_BASE_DOMAIN) \
@@ -74,7 +74,7 @@ dev-client: ## Run Next.js frontend dev server (:3000)
 		NEXT_PUBLIC_API_URL="$(NEXT_PUBLIC_API_URL)" \
 		npm run dev -- --port $(CLIENT_PORT)
 
-dev: stop infra-up migrate-up ## Stop old dev processes, start infra, apply migrations, and run Go API (:8080) + Next.js (:3000)
+dev: stop infra-up migrate-up ## Stop old dev processes, start infra, apply migrations, and run Go API (:8090) + Next.js (:3000)
 	@echo "Starting Etkan API (:$(SERVER_PORT)) and Web Client (:$(CLIENT_PORT)) — press Ctrl+C to stop both"
 	@set -euo pipefail; \
 	$(MAKE) dev-server & pid1=$$!; \
@@ -82,7 +82,7 @@ dev: stop infra-up migrate-up ## Stop old dev processes, start infra, apply migr
 	trap 'kill -TERM $$pid1 $$pid2 2>/dev/null || true; $(MAKE) stop >/dev/null 2>&1 || true' EXIT INT TERM; \
 	wait $$pid1 $$pid2
 
-stop-server: ## Stop running Go API server (:8080 / etkan-api)
+stop-server: ## Stop running Go API server (:8090 / etkan-api)
 	@fuser -k -TERM $(SERVER_PORT)/tcp >/dev/null 2>&1 || true
 	@pids=$$(lsof -ti tcp:$(SERVER_PORT) 2>/dev/null || true); \
 	if [ -n "$$pids" ]; then kill -TERM $$pids 2>/dev/null || true; sleep 0.3; kill -KILL $$pids 2>/dev/null || true; fi

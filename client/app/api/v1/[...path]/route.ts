@@ -11,14 +11,26 @@ function getBackendBaseUrl(): URL {
   const raw =
     process.env.BACKEND_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
-    "http://localhost:8080";
+    "http://localhost:8090";
   return new URL(raw);
 }
 
-function rewriteSetCookie(raw: string, isHttps: boolean): string {
+function isLocalHost(host: string | null): boolean {
+  if (!host) return true;
+  const hostname = host.split(":")[0].toLowerCase();
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname.endsWith(".localhost")
+  );
+}
+
+function rewriteSetCookie(raw: string, isHttps: boolean, stripDomain: boolean): string {
   let parts = raw.split(";").map((p) => p.trim());
-  // Bind cookies strictly to the current browser origin (same-origin proxy).
-  parts = parts.filter((p) => !/^domain=/i.test(p));
+  if (stripDomain) {
+    // Bind cookies strictly to the current local browser origin.
+    parts = parts.filter((p) => !/^domain=/i.test(p));
+  }
   if (!isHttps) {
     parts = parts.filter((p) => !/^secure$/i.test(p));
   }
@@ -93,8 +105,9 @@ async function proxyRequest(
 
           const setCookies = res.headers["set-cookie"];
           if (Array.isArray(setCookies)) {
+            const stripDomain = isLocalHost(req.headers.get("host"));
             for (const ck of setCookies) {
-              headers.append("set-cookie", rewriteSetCookie(ck, isHttps));
+              headers.append("set-cookie", rewriteSetCookie(ck, isHttps, stripDomain));
             }
           }
 
