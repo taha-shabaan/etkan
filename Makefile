@@ -127,7 +127,7 @@ test-client-e2e: ## Run Playwright E2E browser tests (auto-boots Next.js webServ
 test-client-e2e-ui: ## Open Playwright interactive UI runner
 	cd $(CLIENT_DIR) && npx playwright test --ui
 
-test: test-server test-client-typecheck test-client-e2e ## Run full test suite: Go (Postgres+Redis+Race) + TS + Playwright E2E
+test: test-server test-client-typecheck lint-client test-client-e2e ## Run full test suite: Go (Postgres+Redis+Race) + TS + ESLint + Playwright E2E
 
 ##@ Build, Lint & Clean
 build-server: ## Compile Go server binaries (server/bin/etkan-api & server/bin/migrate)

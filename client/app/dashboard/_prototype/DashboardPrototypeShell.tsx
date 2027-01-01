@@ -62,7 +62,13 @@ export function DashboardPrototypeShell() {
   const [locale, setLocale] = useState<WorkspaceLocale>(
     queryLang === "en" ? "en" : "ar"
   );
-  const [state, setState] = useState<EtkanArState>(INITIAL_AR_STATE);
+  const [state, setState] = useState<EtkanArState>(() => {
+    const slugFromQuery = searchParams.get("academy")?.trim().toLowerCase() || null;
+    if (slugFromQuery) {
+      return { ...INITIAL_AR_STATE, subdomain: `${slugFromQuery}.etkan.com` };
+    }
+    return INITIAL_AR_STATE;
+  });
 
   // Hydrate Academy workspace from subdomain (Host or ?academy=<slug>) against /api/v1/academy/current when available.
   useEffect(() => {
@@ -73,11 +79,6 @@ export function DashboardPrototypeShell() {
         : null;
     const activeSlug = slugFromQuery ?? slugFromHost;
     if (!activeSlug) return;
-
-    setState((prev) => ({
-      ...prev,
-      subdomain: `${activeSlug}.etkan.com`,
-    }));
 
     const controller = new AbortController();
     fetch(`${API_BASE}/api/v1/academy/current`, {
