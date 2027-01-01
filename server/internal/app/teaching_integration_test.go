@@ -173,9 +173,10 @@ func TestTeachingClassGroupsSessionsAttendanceAndGiST(t *testing.T) {
 	wg.Wait()
 	c201, c409 := 0, 0
 	for _, code := range raceCodes {
-		if code == http.StatusCreated {
+		switch code {
+		case http.StatusCreated:
 			c201++
-		} else if code == http.StatusConflict {
+		case http.StatusConflict:
 			c409++
 		}
 	}

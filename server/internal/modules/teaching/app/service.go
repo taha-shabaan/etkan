@@ -34,6 +34,14 @@ func (c CallerScope) Has(perm string) bool {
 	return slices.Contains(c.Permissions, perm)
 }
 
+func (c CallerScope) canConduct(teacherID uuid.UUID) bool {
+	return c.Has(permGroupsManage) || (c.Has(permSessionsConduct) && teacherID == c.UserID)
+}
+
+func (c CallerScope) canMarkAttendance(teacherID uuid.UUID) bool {
+	return c.Has(permGroupsManage) || (c.Has(permSessionsAttendance) && teacherID == c.UserID)
+}
+
 type SessionView struct {
 	ID            string    `json:"id"`
 	AcademyID     string    `json:"academy_id"`
@@ -115,7 +123,7 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 	if err != nil {
 		return SessionDetailView{}, domain.ErrCorruptClassGroupSnapshot
 	}
-	if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsConduct) && teacherID == caller.UserID) {
+	if !caller.canConduct(teacherID) {
 		return SessionDetailView{}, domain.ErrForbiddenScope
 	}
 
@@ -276,7 +284,7 @@ func (s *Service) MarkStudentAttendance(
 		if err != nil {
 			return err
 		}
-		if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsAttendance) && sess.TeacherID == caller.UserID) {
+		if !caller.canMarkAttendance(sess.TeacherID) {
 			return domain.ErrForbiddenScope
 		}
 		if err := sess.ValidateAttendanceUpdate(status); err != nil {
@@ -328,7 +336,7 @@ func (s *Service) transitionSessionStatus(
 		if err != nil {
 			return err
 		}
-		if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsConduct) && sess.TeacherID == caller.UserID) {
+		if !caller.canConduct(sess.TeacherID) {
 			return domain.ErrForbiddenScope
 		}
 		if err := apply(sess, now); err != nil {
@@ -362,7 +370,7 @@ func (s *Service) CancelSession(ctx context.Context, academyID, sessionID uuid.U
 		if err != nil {
 			return err
 		}
-		if !caller.Has(permGroupsManage) && !(caller.Has(permSessionsConduct) && sess.TeacherID == caller.UserID) {
+		if !caller.canConduct(sess.TeacherID) {
 			return domain.ErrForbiddenScope
 		}
 		if err := sess.Cancel(now); err != nil {
