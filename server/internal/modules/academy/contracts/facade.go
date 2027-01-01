@@ -7,7 +7,11 @@ import (
 	"errors"
 )
 
-var ErrClassGroupNotFound = errors.New("class group not found")
+var (
+	ErrClassGroupNotFound = errors.New("class group not found")
+	ErrInvalidAcademy     = errors.New("invalid academy details")
+	ErrAcademySlugTaken   = errors.New("academy subdomain already taken")
+)
 
 const (
 	EventAcademyRegistered   = "academy.registered"

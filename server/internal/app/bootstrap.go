@@ -63,6 +63,7 @@ func (l *lazyIAMReader) LoadUserAuth(ctx context.Context, tenantID, userID uuid.
 // Options holds the minimal runtime settings needed to construct the application.
 type Options struct {
 	BaseDomain           string
+	CookieDomain         string
 	CORSOrigins          []string
 	JWTSecret            string
 	OAuthCallbackBaseURL string
@@ -209,6 +210,8 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)
+		identityMod.SetAcademyCreator(academyMod)
+		identityMod.SetCookieDomain(opts.CookieDomain)
 		stateSecret := opts.OAuthStateSecret
 		if stateSecret == "" {
 			stateSecret = jwtSecret + ":oauth-state"

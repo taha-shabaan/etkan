@@ -40,6 +40,16 @@ func (m *Module) Facade() contracts.Facade {
 	return m.service
 }
 
+// SetAcademyCreator wires Academy creation for atomic Owner signup.
+func (m *Module) SetAcademyCreator(ac app.AcademyCreator) {
+	m.service.SetAcademyCreator(ac)
+}
+
+// SetCookieDomain configures the optional parent cookie domain for cross-subdomain sessions.
+func (m *Module) SetCookieDomain(domain string) {
+	m.handler.SetCookieDomain(domain)
+}
+
 // MountRoutes attaches Identity HTTP endpoints onto /api/v1.
 func (m *Module) MountRoutes(v1 *gin.RouterGroup) {
 	m.handler.Mount(v1)

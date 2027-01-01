@@ -25,7 +25,8 @@ export function useSession() {
     },
   });
 
-  const me = meQuery.data ?? null;
+  const rawMe = meQuery.data;
+  const me = rawMe && rawMe.user && Array.isArray(rawMe.roles) ? rawMe : null;
   const permissions = new Set(me?.permissions ?? []);
   const roles = new Set(me?.roles ?? []);
 

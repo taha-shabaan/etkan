@@ -24,6 +24,7 @@ const refreshCookiePath = "/api/v1/academy/identity/auth"
 
 // UseCases defines Identity commands & queries invoked by this HTTP adapter.
 type UseCases interface {
+	SignupAcademyOwner(ctx context.Context, input app.SignupAcademyOwnerInput) (app.AcademySignupResult, error)
 	CreateInvitation(ctx context.Context, input app.CreateInvitationInput) (app.InvitationResult, error)
 	JoinByInvitation(ctx context.Context, input app.JoinByInvitationInput) (app.AuthResult, error)
 	LoginAdult(ctx context.Context, academyID uuid.UUID, rawEmail, rawPassword string) (app.AuthResult, error)
@@ -42,6 +43,7 @@ type Handler struct {
 	svc           UseCases
 	subdomainMW   gin.HandlerFunc
 	requireAuthMW gin.HandlerFunc
+	cookieDomain  string
 }
 
 func NewHandler(svc UseCases, subdomainMW, requireAuthMW gin.HandlerFunc) *Handler {
@@ -52,8 +54,15 @@ func NewHandler(svc UseCases, subdomainMW, requireAuthMW gin.HandlerFunc) *Handl
 	}
 }
 
-// Mount attaches Identity routes under /api/v1/academy/identity.
+// SetCookieDomain sets an optional parent cookie domain (e.g. ".etkan.com") for cross-subdomain auth.
+func (h *Handler) SetCookieDomain(domain string) {
+	h.cookieDomain = strings.TrimSpace(domain)
+}
+
+// Mount attaches Identity routes under /api/v1/academy/identity and root signup under /api/v1/academies/signup.
 func (h *Handler) Mount(v1 *gin.RouterGroup) {
+	v1.POST("/academies/signup", h.signupAcademyOwner)
+
 	scoped := v1.Group("/academy/identity")
 	if h.subdomainMW != nil {
 		scoped.Use(h.subdomainMW)
@@ -84,13 +93,14 @@ func isSecureRequest(c *gin.Context) bool {
 	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
 }
 
-func writeSessionCookies(c *gin.Context, res app.AuthResult) {
+func (h *Handler) writeSessionCookies(c *gin.Context, res app.AuthResult) {
 	secure := isSecureRequest(c)
 	cookies.SetRefreshToken(c.Writer, res.AccessToken, cookies.RefreshCookieConfig{
 		Name:     middleware.AccessTokenCookieName,
 		MaxAge:   app.AccessTokenTTL,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
+		Domain:   h.cookieDomain,
 		Path:     "/",
 	})
 	if res.RefreshToken != "" {
@@ -99,25 +109,68 @@ func writeSessionCookies(c *gin.Context, res app.AuthResult) {
 			MaxAge:   app.RefreshTokenTTL,
 			Secure:   secure,
 			SameSite: http.SameSiteLaxMode,
+			Domain:   h.cookieDomain,
 			Path:     refreshCookiePath,
 		})
 	}
 }
 
-func clearSessionCookies(c *gin.Context) {
+func (h *Handler) clearSessionCookies(c *gin.Context) {
 	secure := isSecureRequest(c)
 	cookies.ClearRefreshToken(c.Writer, cookies.RefreshCookieConfig{
 		Name:     middleware.AccessTokenCookieName,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
+		Domain:   h.cookieDomain,
 		Path:     "/",
 	})
 	cookies.ClearRefreshToken(c.Writer, cookies.RefreshCookieConfig{
 		Name:     middleware.RefreshTokenCookieName,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
+		Domain:   h.cookieDomain,
 		Path:     refreshCookiePath,
 	})
+}
+
+type signupAcademyOwnerRequest struct {
+	AcademyName   string `json:"academy_name" binding:"required"`
+	AcademySlug   string `json:"academy_slug" binding:"required"`
+	DefaultLocale string `json:"default_locale"`
+	FirstName     string `json:"first_name" binding:"required"`
+	LastName      string `json:"last_name" binding:"required"`
+	Email         string `json:"email" binding:"required"`
+	Password      string `json:"password" binding:"required"`
+}
+
+func (h *Handler) signupAcademyOwner(c *gin.Context) {
+	var req signupAcademyOwnerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid academy signup payload"})
+		return
+	}
+	res, err := h.svc.SignupAcademyOwner(c.Request.Context(), app.SignupAcademyOwnerInput{
+		AcademyName:   req.AcademyName,
+		AcademySlug:   req.AcademySlug,
+		DefaultLocale: req.DefaultLocale,
+		FirstName:     req.FirstName,
+		LastName:      req.LastName,
+		Email:         req.Email,
+		Password:      req.Password,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, academycontracts.ErrAcademySlugTaken):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, academycontracts.ErrInvalidAcademy):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			handleIdentityError(c, err)
+		}
+		return
+	}
+	h.writeSessionCookies(c, res.Auth)
+	c.JSON(http.StatusCreated, res)
 }
 
 type loginRequest struct {
@@ -141,7 +194,7 @@ func (h *Handler) loginAdult(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
-	writeSessionCookies(c, res)
+	h.writeSessionCookies(c, res)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -158,11 +211,11 @@ func (h *Handler) refreshSession(c *gin.Context) {
 	}
 	res, err := h.svc.RefreshSession(c.Request.Context(), academyID, rawRefresh)
 	if err != nil {
-		clearSessionCookies(c)
+		h.clearSessionCookies(c)
 		handleIdentityError(c, err)
 		return
 	}
-	writeSessionCookies(c, res)
+	h.writeSessionCookies(c, res)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -173,7 +226,7 @@ func (h *Handler) logoutSession(c *gin.Context) {
 			_ = h.svc.LogoutSession(c.Request.Context(), academyID, rawRefresh)
 		}
 	}
-	clearSessionCookies(c)
+	h.clearSessionCookies(c)
 	c.JSON(http.StatusOK, gin.H{"status": "logged_out"})
 }
 
@@ -313,7 +366,7 @@ func (h *Handler) joinByInvitation(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
-	writeSessionCookies(c, res)
+	h.writeSessionCookies(c, res)
 	c.JSON(http.StatusCreated, res)
 }
 
@@ -338,7 +391,7 @@ func (h *Handler) signInChildPIN(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
-	writeSessionCookies(c, res)
+	h.writeSessionCookies(c, res)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -456,7 +509,7 @@ func (h *Handler) switchToChild(c *gin.Context) {
 		handleIdentityError(c, err)
 		return
 	}
-	writeSessionCookies(c, res)
+	h.writeSessionCookies(c, res)
 	c.JSON(http.StatusOK, res)
 }
 
@@ -486,6 +539,7 @@ func (h *Handler) updateAccountSettings(c *gin.Context) {
 func handleIdentityError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidEmail),
+		errors.Is(err, domain.ErrWeakPassword),
 		errors.Is(err, domain.ErrInvalidName),
 		errors.Is(err, domain.ErrInvalidInvitationRole),
 		errors.Is(err, domain.ErrInvalidChildUsername),

@@ -1,13 +1,15 @@
 "use client";
 
-import { Suspense, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AuthShell, type AuthLocale } from "@/components/auth/AuthShell";
 import { useAcademySlug } from "@/components/auth/useAcademySlug";
+import { useSession } from "@/components/auth/useSession";
 import { ApiError, api } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
+import { resolveHomeUrl, withAcademyQuery } from "@/lib/routing";
 
 const PIN_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
@@ -20,6 +22,7 @@ function ChildLoginForm() {
     searchParams.get("lang") === "en" ? "en" : "ar"
   );
   const { querySlug, hostSlug } = useAcademySlug();
+  const session = useSession();
   const [academySlug, setAcademySlug] = useState(querySlug ?? "");
   const effectiveSlug = hostSlug ?? academySlug;
   const [username, setUsername] = useState("");
@@ -27,6 +30,12 @@ function ChildLoginForm() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isAR = locale === "ar";
+
+  useEffect(() => {
+    if (session.isAuthenticated && session.me) {
+      router.replace(resolveHomeUrl(session.me, session.slug, hostSlug));
+    }
+  }, [session.isAuthenticated, session.me, session.slug, hostSlug, router]);
 
   const signInMutation = useMutation({
     mutationFn: async () => {
@@ -51,7 +60,7 @@ function ChildLoginForm() {
     onSuccess: (me) => {
       const slug = effectiveSlug.trim().toLowerCase() || null;
       queryClient.setQueryData(queryKeys.me(slug), me);
-      router.push(slug ? `/student?academy=${encodeURIComponent(slug)}` : "/student");
+      router.replace(withAcademyQuery("/student", slug, hostSlug));
     },
     onError: (err) => {
       setPin("");

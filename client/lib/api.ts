@@ -436,6 +436,20 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
+  signupAcademyOwner: (input: {
+    academy_name: string;
+    academy_slug: string;
+    default_locale: "ar" | "en";
+    first_name: string;
+    last_name: string;
+    email: string;
+    password: string;
+  }) =>
+    apiFetch<{ academy: AcademyView; user: UserView }>("/academies/signup", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
   getMe: (slug?: string | null) =>
     apiFetch<MeResponse>("/academy/identity/me", { academySlug: slug }),
 

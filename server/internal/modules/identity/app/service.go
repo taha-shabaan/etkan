@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	academycontracts "github.com/etkan/server/internal/modules/academy/contracts"
 	"github.com/etkan/server/internal/modules/identity/contracts"
 	"github.com/etkan/server/internal/modules/identity/domain"
 	"github.com/etkan/server/internal/shared/contracts/clock"
@@ -22,15 +23,21 @@ type RoleAssigner interface {
 	AssignRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error
 }
 
+// AcademyCreator creates a new Academy and seeds its built-in Roles inside the caller's transaction.
+type AcademyCreator interface {
+	RegisterAcademy(ctx context.Context, name, slug, defaultLocale string) (academycontracts.AcademyView, error)
+}
+
 // Service implements Identity Bounded Context use cases and satisfies contracts.Facade.
 type Service struct {
-	repo         domain.Repository
-	txManager    unitofwork.TxManager
-	passwordHash security.PasswordHasher
-	tokenHash    security.SecureTokenHasher
-	tokenMgr     security.TokenManager
-	roleAssigner RoleAssigner
-	clock        clock.Clock
+	repo           domain.Repository
+	txManager      unitofwork.TxManager
+	passwordHash   security.PasswordHasher
+	tokenHash      security.SecureTokenHasher
+	tokenMgr       security.TokenManager
+	roleAssigner   RoleAssigner
+	academyCreator AcademyCreator
+	clock          clock.Clock
 }
 
 var _ contracts.Facade = (*Service)(nil)
@@ -53,6 +60,124 @@ func NewService(
 		roleAssigner: roleAssigner,
 		clock:        clk,
 	}
+}
+
+// SetAcademyCreator wires the Academy creation port at the composition root.
+func (s *Service) SetAcademyCreator(ac AcademyCreator) {
+	s.academyCreator = ac
+}
+
+type SignupAcademyOwnerInput struct {
+	AcademyName   string
+	AcademySlug   string
+	DefaultLocale string
+	FirstName     string
+	LastName      string
+	Email         string
+	Password      string
+}
+
+type AcademySignupResult struct {
+	Academy academycontracts.AcademyView `json:"academy"`
+	Auth    AuthResult                   `json:"-"`
+	User    contracts.UserView           `json:"user"`
+}
+
+// SignupAcademyOwner atomically creates an Academy, seeds its built-in Roles,
+// creates (or verifies) the Owner TenantUser, assigns the built-in "owner" role,
+// and issues an active HttpOnly-ready session.
+func (s *Service) SignupAcademyOwner(ctx context.Context, input SignupAcademyOwnerInput) (AcademySignupResult, error) {
+	if s.academyCreator == nil {
+		return AcademySignupResult{}, errors.New("academy signup is not configured")
+	}
+	email, err := domain.NormalizeEmail(input.Email)
+	if err != nil {
+		return AcademySignupResult{}, err
+	}
+	firstName := strings.TrimSpace(input.FirstName)
+	lastName := strings.TrimSpace(input.LastName)
+	if firstName == "" || lastName == "" {
+		return AcademySignupResult{}, domain.ErrInvalidName
+	}
+	if len(strings.TrimSpace(input.Password)) < 8 {
+		return AcademySignupResult{}, domain.ErrWeakPassword
+	}
+
+	now := s.clock.Now().UTC()
+	var (
+		academyView academycontracts.AcademyView
+		academyID   uuid.UUID
+		ownerUser   *domain.User
+	)
+
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		view, err := s.academyCreator.RegisterAcademy(txCtx, input.AcademyName, input.AcademySlug, input.DefaultLocale)
+		if err != nil {
+			return err
+		}
+		parsedID, err := uuid.Parse(view.ID)
+		if err != nil {
+			return fmt.Errorf("parse academy id: %w", err)
+		}
+		academyView = view
+		academyID = parsedID
+
+		existing, err := s.repo.GetUserByEmail(txCtx, email)
+		if err != nil {
+			if !errors.Is(err, domain.ErrUserNotFound) {
+				return err
+			}
+			pwHash, err := s.passwordHash.Hash(input.Password)
+			if err != nil {
+				return err
+			}
+			newUser := &domain.User{
+				ID:           uuid.Must(uuid.NewV7()),
+				Email:        &email,
+				PasswordHash: &pwHash,
+				FirstName:    firstName,
+				LastName:     lastName,
+				Status:       domain.UserStatusActive,
+				IsChild:      false,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}
+			if err := s.repo.CreateAdultUser(txCtx, newUser); err != nil {
+				return err
+			}
+			ownerUser = newUser
+		} else {
+			if !existing.IsActive() {
+				return domain.ErrAccountDisabled
+			}
+			if existing.PasswordHash == nil || s.passwordHash.Verify(input.Password, *existing.PasswordHash) != nil {
+				return domain.ErrInvalidCredentials
+			}
+			ownerUser = existing
+		}
+
+		if err := s.repo.EnsureMembership(txCtx, academyID, ownerUser.ID); err != nil {
+			return err
+		}
+		if s.roleAssigner != nil {
+			if err := s.roleAssigner.AssignRoleByCode(txCtx, academyID, ownerUser.ID, "owner"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return AcademySignupResult{}, err
+	}
+
+	authRes, err := s.issueSessionTokens(ctx, academyID, ownerUser, domain.UserTypeTenantUser, []string{"owner"})
+	if err != nil {
+		return AcademySignupResult{}, err
+	}
+	return AcademySignupResult{
+		Academy: academyView,
+		Auth:    authRes,
+		User:    authRes.User,
+	}, nil
 }
 
 func (s *Service) withinTx(ctx context.Context, fn func(context.Context) error) error {
