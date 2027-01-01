@@ -43,6 +43,10 @@ jobs:
           go vet ./...
           go build ./cmd/etkan-api
           go build ./cmd/migrate
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
       - name: Run full Go test suite (race + Postgres + Redis)
         env:
           TEST_DATABASE_URL: postgres://etkan:etkan@localhost:5436/etkan?sslmode=disable
