@@ -10,13 +10,13 @@ import (
 func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
 	opts := cors.Options{
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Tenant-ID", "X-Request-ID"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Academy-Slug", "X-Locale", "X-Request-ID"},
 		ExposedHeaders:   []string{"X-Request-ID"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}
 
-// 	// Browsers reject Allow-Origin: * with credentials; reflect the request origin instead.
+	// 	// Browsers reject Allow-Origin: * with credentials; reflect the request origin instead.
 	if len(allowedOrigins) == 1 && allowedOrigins[0] == "*" {
 		opts.AllowOriginFunc = func(_ *http.Request, origin string) bool {
 			return origin != ""

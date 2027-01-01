@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/etkan/server/internal/shared/contracts/auth"
-	"github.com/etkan/server/internal/shared/kernel/locale"
 )
 
 type requestIDKey struct{}
@@ -20,11 +19,6 @@ func GetRequestID(ctx context.Context) string {
 		return id
 	}
 	return ""
-}
-
-// GetTenantID extracts the tenant ID from context (delegates to auth context or tenant kernel).
-func GetTenantID(ctx context.Context) string {
-	return getTenantID(ctx)
 }
 
 // GetUserID extracts the authenticated user ID from context.
@@ -43,9 +37,4 @@ func GetPermissions(ctx context.Context) []string {
 		return nil
 	}
 	return ac.GetPermissions()
-}
-
-// GetLocale extracts the request locale from context.
-func GetLocale(ctx context.Context) string {
-	return locale.GetLocale(ctx)
 }

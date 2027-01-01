@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/etkan/server/internal/platform/app/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/etkan/server/internal/platform/app/config"
 )
 
 // Pool wraps pgxpool.Pool with application-specific functionality.
