@@ -16,6 +16,7 @@ import (
 	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
 	"github.com/etkan/server/internal/modules/teaching"
 	teachingpg "github.com/etkan/server/internal/modules/teaching/adapters/postgres"
+	teachingapp "github.com/etkan/server/internal/modules/teaching/app"
 	"github.com/etkan/server/internal/platform/clock"
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/etkan/server/internal/platform/events/internalbus"
@@ -24,12 +25,14 @@ import (
 	"github.com/etkan/server/internal/platform/http/routing"
 	"github.com/etkan/server/internal/platform/idgen"
 	"github.com/etkan/server/internal/platform/security/jwt"
+	"github.com/etkan/server/internal/platform/security/oauthstate"
 	"github.com/etkan/server/internal/platform/security/password"
 	"github.com/etkan/server/internal/platform/security/securetoken"
 	contractbus "github.com/etkan/server/internal/shared/contracts/bus"
 	contractclock "github.com/etkan/server/internal/shared/contracts/clock"
 	"github.com/etkan/server/internal/shared/contracts/email"
 	"github.com/etkan/server/internal/shared/contracts/iamreader"
+	"github.com/etkan/server/internal/shared/contracts/meeting"
 	"github.com/etkan/server/internal/shared/contracts/security"
 	"github.com/etkan/server/internal/shared/contracts/storage"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
@@ -49,22 +52,27 @@ func (l *lazyIAMReader) LoadUserAuth(ctx context.Context, tenantID, userID uuid.
 
 // Options holds the minimal runtime settings needed to construct the application.
 type Options struct {
-	BaseDomain  string
-	CORSOrigins []string
-	JWTSecret   string
+	BaseDomain           string
+	CORSOrigins          []string
+	JWTSecret            string
+	OAuthCallbackBaseURL string
+	OAuthStateSecret     string
+	OAuthTokenEncryptKey string
+	OAuthFrontendScheme  string
 }
 
 // ExternalPorts holds swappable infrastructure and third-party adapters.
-// Production wires real Postgres, Resend/SES, S3/R2, Zoom, Paymob;
-// Tests wire TestDB, FakeClock, EmailSpy, StorageSpy.
+// Production wires real Postgres, Resend/SES, S3/R2, Zoom, Google Meet, Paymob;
+// Tests wire TestDB, FakeClock, EmailSpy, StorageSpy, FakeMeetingProvider.
 type ExternalPorts struct {
-	Logger  *slog.Logger
-	DB      *database.Pool
-	Redis   *redis.Client
-	Clock   contractclock.Clock
-	Email   email.Sender
-	Storage storage.Client
-	Outbox  outbox.Store
+	Logger           *slog.Logger
+	DB               *database.Pool
+	Redis            *redis.Client
+	Clock            contractclock.Clock
+	Email            email.Sender
+	Storage          storage.Client
+	Outbox           outbox.Store
+	MeetingProviders map[meeting.Provider]meeting.MeetingProvider
 }
 
 // Application exposes the wired Gin router, EventBus, TokenManager, and Outbox dispatcher.
@@ -170,12 +178,34 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)
+		stateSecret := opts.OAuthStateSecret
+		if stateSecret == "" {
+			stateSecret = jwtSecret + ":oauth-state"
+		}
+		encKey := opts.OAuthTokenEncryptKey
+		if encKey == "" {
+			encKey = jwtSecret + ":oauth-tokens"
+		}
+		tokenCipher, err := oauthstate.NewCipher(encKey)
+		if err != nil {
+			return nil, fmt.Errorf("init oauth token cipher: %w", err)
+		}
+		teachingRepo := teachingpg.NewRepository(ports.DB)
 		teachingMod = teaching.NewModule(
-			teachingpg.NewRepository(ports.DB),
+			teachingRepo,
 			txManager,
 			academyMod.Facade(),
 			outboxStore,
 			clk,
+			teachingapp.MeetingDeps{
+				Repo:            teachingRepo,
+				Providers:       ports.MeetingProviders,
+				StateCodec:      oauthstate.NewStateCodec(stateSecret),
+				Cipher:          tokenCipher,
+				CallbackBaseURL: opts.OAuthCallbackBaseURL,
+				BaseDomain:      baseDomain,
+				FrontendScheme:  opts.OAuthFrontendScheme,
+			},
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)

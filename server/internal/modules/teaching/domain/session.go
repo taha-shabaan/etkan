@@ -50,18 +50,20 @@ var (
 
 // Session is a single scheduled live occurrence of a ClassGroup stored in UTC.
 type Session struct {
-	ID             uuid.UUID
-	AcademyID      uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         SessionStatus
-	MeetingURL     string
-	IdempotencyKey string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	events         []event.Event
+	ID                uuid.UUID
+	AcademyID         uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            SessionStatus
+	MeetingURL        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	events            []event.Event
 }
 
 // AttendanceRecord tracks one enrolled Student's status inside a Session.
@@ -91,19 +93,24 @@ func NewSession(
 	if academyID == uuid.Nil || classGroupID == uuid.Nil || teacherID == uuid.Nil {
 		return nil, ErrInvalidSessionWindow
 	}
+	cleanURL, err := ValidateMeetingURL(meetingURL)
+	if err != nil {
+		return nil, err
+	}
 	ts := now.UTC()
 	sess := &Session{
-		ID:             uuid.Must(uuid.NewV7()),
-		AcademyID:      academyID,
-		ClassGroupID:   classGroupID,
-		TeacherID:      teacherID,
-		StartsAt:       sUTC,
-		EndsAt:         eUTC,
-		Status:         SessionStatusScheduled,
-		MeetingURL:     strings.TrimSpace(meetingURL),
-		IdempotencyKey: strings.TrimSpace(idempotencyKey),
-		CreatedAt:      ts,
-		UpdatedAt:      ts,
+		ID:              uuid.Must(uuid.NewV7()),
+		AcademyID:       academyID,
+		ClassGroupID:    classGroupID,
+		TeacherID:       teacherID,
+		StartsAt:        sUTC,
+		EndsAt:          eUTC,
+		Status:          SessionStatusScheduled,
+		MeetingURL:      cleanURL,
+		MeetingProvider: MeetingProviderManual,
+		IdempotencyKey:  strings.TrimSpace(idempotencyKey),
+		CreatedAt:       ts,
+		UpdatedAt:       ts,
 	}
 	sess.events = append(sess.events, NewSessionScheduled(academyID, sess.ID, classGroupID, teacherID, sUTC, eUTC, ts))
 	return sess, nil

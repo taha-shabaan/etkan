@@ -31,17 +31,19 @@ func (r *Repository) CreateSessionWithAttendance(ctx context.Context, sess *doma
 		idem = &k
 	}
 	if err := r.q.InsertSession(ctx, sqlcgen.InsertSessionParams{
-		ID:             sess.ID,
-		OrgID:          sess.AcademyID,
-		ClassGroupID:   sess.ClassGroupID,
-		TeacherID:      sess.TeacherID,
-		StartsAt:       sess.StartsAt,
-		EndsAt:         sess.EndsAt,
-		Status:         string(sess.Status),
-		MeetingUrl:     sess.MeetingURL,
-		IdempotencyKey: idem,
-		CreatedAt:      sess.CreatedAt,
-		UpdatedAt:      sess.UpdatedAt,
+		ID:                sess.ID,
+		OrgID:             sess.AcademyID,
+		ClassGroupID:      sess.ClassGroupID,
+		TeacherID:         sess.TeacherID,
+		StartsAt:          sess.StartsAt,
+		EndsAt:            sess.EndsAt,
+		Status:            string(sess.Status),
+		MeetingUrl:        sess.MeetingURL,
+		MeetingProvider:   sess.MeetingProvider,
+		MeetingExternalID: sess.MeetingExternalID,
+		IdempotencyKey:    idem,
+		CreatedAt:         sess.CreatedAt,
+		UpdatedAt:         sess.UpdatedAt,
 	}); err != nil {
 		return mapPgConstraintError(err)
 	}
@@ -93,7 +95,7 @@ func (r *Repository) GetSessionByID(ctx context.Context, academyID, sessionID uu
 		}
 		return nil, err
 	}
-	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
+	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
 }
 
 func (r *Repository) GetSessionByIDForUpdate(ctx context.Context, academyID, sessionID uuid.UUID) (*domain.Session, error) {
@@ -107,7 +109,7 @@ func (r *Repository) GetSessionByIDForUpdate(ctx context.Context, academyID, ses
 		}
 		return nil, err
 	}
-	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
+	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
 }
 
 func (r *Repository) GetSessionByIdempotencyKey(ctx context.Context, academyID uuid.UUID, key string) (*domain.Session, error) {
@@ -121,7 +123,7 @@ func (r *Repository) GetSessionByIdempotencyKey(ctx context.Context, academyID u
 		}
 		return nil, err
 	}
-	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
+	return buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt), nil
 }
 
 func (r *Repository) ListSessionsByAcademy(ctx context.Context, academyID uuid.UUID) ([]*domain.Session, error) {
@@ -131,7 +133,7 @@ func (r *Repository) ListSessionsByAcademy(ctx context.Context, academyID uuid.U
 	}
 	out := make([]*domain.Session, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
+		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
 	}
 	return out, nil
 }
@@ -146,7 +148,7 @@ func (r *Repository) ListSessionsByTeacher(ctx context.Context, academyID, teach
 	}
 	out := make([]*domain.Session, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
+		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
 	}
 	return out, nil
 }
@@ -161,7 +163,7 @@ func (r *Repository) ListSessionsByStudent(ctx context.Context, academyID, stude
 	}
 	out := make([]*domain.Session, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
+		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
 	}
 	return out, nil
 }
@@ -176,7 +178,7 @@ func (r *Repository) ListSessionsByParticipant(ctx context.Context, academyID, u
 	}
 	out := make([]*domain.Session, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
+		out = append(out, buildSession(row.ID, row.OrgID, row.ClassGroupID, row.TeacherID, row.StartsAt, row.EndsAt, row.Status, row.MeetingUrl, row.MeetingProvider, row.MeetingExternalID, row.IdempotencyKey, row.CreatedAt, row.UpdatedAt))
 	}
 	return out, nil
 }
@@ -284,7 +286,7 @@ func (r *Repository) UpdateUserTimezone(ctx context.Context, academyID, userID u
 func buildSession(
 	id, orgID, groupID, teacherID uuid.UUID,
 	startsAt, endsAt time.Time,
-	status, meetingURL string,
+	status, meetingURL, meetingProvider, meetingExternalID string,
 	idemPtr *string,
 	createdAt, updatedAt time.Time,
 ) *domain.Session {
@@ -293,16 +295,18 @@ func buildSession(
 		idem = *idemPtr
 	}
 	return &domain.Session{
-		ID:             id,
-		AcademyID:      orgID,
-		ClassGroupID:   groupID,
-		TeacherID:      teacherID,
-		StartsAt:       startsAt.UTC(),
-		EndsAt:         endsAt.UTC(),
-		Status:         domain.SessionStatus(status),
-		MeetingURL:     meetingURL,
-		IdempotencyKey: idem,
-		CreatedAt:      createdAt.UTC(),
-		UpdatedAt:      updatedAt.UTC(),
+		ID:                id,
+		AcademyID:         orgID,
+		ClassGroupID:      groupID,
+		TeacherID:         teacherID,
+		StartsAt:          startsAt.UTC(),
+		EndsAt:            endsAt.UTC(),
+		Status:            domain.SessionStatus(status),
+		MeetingURL:        meetingURL,
+		MeetingProvider:   meetingProvider,
+		MeetingExternalID: meetingExternalID,
+		IdempotencyKey:    idem,
+		CreatedAt:         createdAt.UTC(),
+		UpdatedAt:         updatedAt.UTC(),
 	}
 }

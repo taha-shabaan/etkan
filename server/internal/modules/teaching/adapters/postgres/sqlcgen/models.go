@@ -3,3 +3,21 @@
 //   sqlc v1.30.0
 
 package sqlcgen
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type TeachingMeetingConnection struct {
+	OrgID           uuid.UUID
+	TeacherID       uuid.UUID
+	Provider        string
+	AccountEmail    string
+	AccessTokenEnc  string
+	RefreshTokenEnc string
+	ExpiresAt       *time.Time
+	ConnectedAt     time.Time
+	UpdatedAt       time.Time
+}

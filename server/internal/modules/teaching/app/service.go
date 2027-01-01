@@ -43,17 +43,18 @@ func (c CallerScope) canMarkAttendance(teacherID uuid.UUID) bool {
 }
 
 type SessionView struct {
-	ID            string    `json:"id"`
-	AcademyID     string    `json:"academy_id"`
-	ClassGroupID  string    `json:"class_group_id"`
-	TeacherID     string    `json:"teacher_id"`
-	StartsAt      time.Time `json:"starts_at"`
-	EndsAt        time.Time `json:"ends_at"`
-	StartsAtLocal string    `json:"starts_at_local"`
-	EndsAtLocal   string    `json:"ends_at_local"`
-	Timezone      string    `json:"timezone"`
-	Status        string    `json:"status"`
-	MeetingURL    string    `json:"meeting_url,omitempty"`
+	ID              string    `json:"id"`
+	AcademyID       string    `json:"academy_id"`
+	ClassGroupID    string    `json:"class_group_id"`
+	TeacherID       string    `json:"teacher_id"`
+	StartsAt        time.Time `json:"starts_at"`
+	EndsAt          time.Time `json:"ends_at"`
+	StartsAtLocal   string    `json:"starts_at_local"`
+	EndsAtLocal     string    `json:"ends_at_local"`
+	Timezone        string    `json:"timezone"`
+	Status          string    `json:"status"`
+	MeetingURL      string    `json:"meeting_url,omitempty"`
+	MeetingProvider string    `json:"meeting_provider,omitempty"`
 }
 
 type AttendanceView struct {
@@ -70,11 +71,12 @@ type SessionDetailView struct {
 }
 
 type ScheduleSessionInput struct {
-	ClassGroupID   uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	MeetingURL     string
-	IdempotencyKey string
+	ClassGroupID    uuid.UUID
+	StartsAt        time.Time
+	EndsAt          time.Time
+	MeetingURL      string
+	MeetingProvider string
+	IdempotencyKey  string
 }
 
 type Service struct {
@@ -83,6 +85,7 @@ type Service struct {
 	academyFacade academycontracts.Facade
 	outbox        outbox.Writer
 	clock         clock.Clock
+	meetings      MeetingDeps
 }
 
 func NewService(
@@ -91,6 +94,7 @@ func NewService(
 	academyFacade academycontracts.Facade,
 	outboxWriter outbox.Writer,
 	clk clock.Clock,
+	meetingDeps MeetingDeps,
 ) *Service {
 	return &Service{
 		repo:          repo,
@@ -98,6 +102,7 @@ func NewService(
 		academyFacade: academyFacade,
 		outbox:        outboxWriter,
 		clock:         clk,
+		meetings:      meetingDeps,
 	}
 }
 
@@ -137,19 +142,67 @@ func (s *Service) ScheduleSession(ctx context.Context, academyID uuid.UUID, call
 	}
 
 	idem := strings.TrimSpace(input.IdempotencyKey)
+	if _, err := domain.ValidateMeetingURL(input.MeetingURL); err != nil {
+		return SessionDetailView{}, err
+	}
+
+	if idem != "" {
+		var existingDetail SessionDetailView
+		var found bool
+		err := s.withinTx(ctx, func(txCtx context.Context) error {
+			existing, lookupErr := s.repo.GetSessionByIdempotencyKey(txCtx, academyID, idem)
+			if lookupErr != nil {
+				if errors.Is(lookupErr, domain.ErrSessionNotFound) {
+					return nil
+				}
+				return lookupErr
+			}
+			if !existing.MatchesIdempotencyInput(input.ClassGroupID, input.StartsAt, input.EndsAt) {
+				return domain.ErrIdempotencyConflict
+			}
+			existingDetail, lookupErr = s.loadDetailView(txCtx, academyID, caller.UserID, existing)
+			if lookupErr == nil {
+				found = true
+			}
+			return lookupErr
+		})
+		if err != nil {
+			return SessionDetailView{}, err
+		}
+		if found {
+			return existingDetail, nil
+		}
+	}
+
+	meetingURL, resolvedProvider, externalID, err := s.resolveMeetingForSession(
+		ctx,
+		academyID,
+		teacherID,
+		snap.Name,
+		input.StartsAt,
+		input.EndsAt,
+		input.MeetingProvider,
+		input.MeetingURL,
+	)
+	if err != nil {
+		return SessionDetailView{}, err
+	}
+
 	sess, err := domain.NewSession(
 		academyID,
 		input.ClassGroupID,
 		teacherID,
 		input.StartsAt,
 		input.EndsAt,
-		input.MeetingURL,
+		meetingURL,
 		idem,
 		s.clock.Now(),
 	)
 	if err != nil {
 		return SessionDetailView{}, err
 	}
+	sess.MeetingProvider = resolvedProvider
+	sess.MeetingExternalID = externalID
 
 	var detail SessionDetailView
 	err = s.withinTx(ctx, func(txCtx context.Context) error {
@@ -427,17 +480,18 @@ func toSessionView(sess *domain.Session, tz string) SessionView {
 		endLocal = sess.EndsAt.UTC().Format(time.RFC3339)
 	}
 	return SessionView{
-		ID:            sess.ID.String(),
-		AcademyID:     sess.AcademyID.String(),
-		ClassGroupID:  sess.ClassGroupID.String(),
-		TeacherID:     sess.TeacherID.String(),
-		StartsAt:      sess.StartsAt,
-		EndsAt:        sess.EndsAt,
-		StartsAtLocal: startLocal,
-		EndsAtLocal:   endLocal,
-		Timezone:      resolvedTZ,
-		Status:        string(sess.Status),
-		MeetingURL:    sess.MeetingURL,
+		ID:              sess.ID.String(),
+		AcademyID:       sess.AcademyID.String(),
+		ClassGroupID:    sess.ClassGroupID.String(),
+		TeacherID:       sess.TeacherID.String(),
+		StartsAt:        sess.StartsAt,
+		EndsAt:          sess.EndsAt,
+		StartsAtLocal:   startLocal,
+		EndsAtLocal:     endLocal,
+		Timezone:        resolvedTZ,
+		Status:          string(sess.Status),
+		MeetingURL:      sess.MeetingURL,
+		MeetingProvider: sess.MeetingProvider,
 	}
 }
 

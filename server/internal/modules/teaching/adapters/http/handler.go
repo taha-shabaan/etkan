@@ -3,7 +3,9 @@ package http
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -24,19 +26,29 @@ type UseCases interface {
 	CompleteSession(ctx context.Context, academyID, sessionID uuid.UUID, caller app.CallerScope) (app.SessionView, error)
 	CancelSession(ctx context.Context, academyID, sessionID uuid.UUID, caller app.CallerScope) (app.SessionView, error)
 	UpdateTimezone(ctx context.Context, academyID, userID uuid.UUID, rawTZ string) (string, error)
+	ListMeetingConnections(ctx context.Context, academyID uuid.UUID, caller app.CallerScope) ([]app.MeetingConnectionView, error)
+	StartMeetingOAuth(ctx context.Context, academyID uuid.UUID, caller app.CallerScope, rawProvider string) (app.MeetingConnectView, error)
+	HandleMeetingCallback(ctx context.Context, rawProvider, code, rawState, providerErr string) (app.MeetingCallbackResult, error)
+	DisconnectMeetingProvider(ctx context.Context, academyID uuid.UUID, caller app.CallerScope, rawProvider string) error
 }
 
 type Handler struct {
-	svc           UseCases
-	subdomainMW   gin.HandlerFunc
-	requireAuthMW gin.HandlerFunc
+	svc                 UseCases
+	subdomainMW         gin.HandlerFunc
+	requireAuthMW       gin.HandlerFunc
+	centralCallbackHost string
 }
 
-func NewHandler(svc UseCases, subdomainMW, requireAuthMW gin.HandlerFunc) *Handler {
+func NewHandler(svc UseCases, subdomainMW, requireAuthMW gin.HandlerFunc, callbackBaseURL string) *Handler {
+	cbHost := ""
+	if parsed, err := url.Parse(strings.TrimSpace(callbackBaseURL)); err == nil && parsed.Host != "" {
+		cbHost = strings.ToLower(parsed.Hostname())
+	}
 	return &Handler{
-		svc:           svc,
-		subdomainMW:   subdomainMW,
-		requireAuthMW: requireAuthMW,
+		svc:                 svc,
+		subdomainMW:         subdomainMW,
+		requireAuthMW:       requireAuthMW,
+		centralCallbackHost: cbHost,
 	}
 }
 
@@ -61,6 +73,14 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	teaching.POST("/sessions/:sessionId/complete", h.completeSession)
 	teaching.POST("/sessions/:sessionId/cancel", h.cancelSession)
 	teaching.PATCH("/timezone", h.updateTimezone)
+
+	teaching.GET("/integrations/meetings", h.listMeetingConnections)
+	teaching.POST("/integrations/meetings/:provider/connect", h.connectMeetingProvider)
+	teaching.DELETE("/integrations/meetings/:provider", h.disconnectMeetingProvider)
+
+	// Central OAuth callback host (ADR-0003): no subdomain or auth cookie required;
+	// bound by HMAC-signed state + single-use DB nonce.
+	v1.GET("/oauth/meetings/:provider/callback", h.handleMeetingCallback)
 }
 
 func requireTeachingContext(c *gin.Context) (uuid.UUID, app.CallerScope, bool) {
@@ -92,11 +112,12 @@ func requireTeachingContext(c *gin.Context) (uuid.UUID, app.CallerScope, bool) {
 }
 
 type scheduleSessionRequest struct {
-	ClassGroupID   string `json:"class_group_id" binding:"required"`
-	StartsAt       string `json:"starts_at" binding:"required"`
-	EndsAt         string `json:"ends_at" binding:"required"`
-	MeetingURL     string `json:"meeting_url"`
-	IdempotencyKey string `json:"idempotency_key"`
+	ClassGroupID    string `json:"class_group_id" binding:"required"`
+	StartsAt        string `json:"starts_at" binding:"required"`
+	EndsAt          string `json:"ends_at" binding:"required"`
+	MeetingURL      string `json:"meeting_url"`
+	MeetingProvider string `json:"meeting_provider"`
+	IdempotencyKey  string `json:"idempotency_key"`
 }
 
 func (h *Handler) scheduleSession(c *gin.Context) {
@@ -126,11 +147,12 @@ func (h *Handler) scheduleSession(c *gin.Context) {
 	}
 
 	view, err := h.svc.ScheduleSession(c.Request.Context(), academyID, caller, app.ScheduleSessionInput{
-		ClassGroupID:   groupID,
-		StartsAt:       startsAt,
-		EndsAt:         endsAt,
-		MeetingURL:     req.MeetingURL,
-		IdempotencyKey: req.IdempotencyKey,
+		ClassGroupID:    groupID,
+		StartsAt:        startsAt,
+		EndsAt:          endsAt,
+		MeetingURL:      req.MeetingURL,
+		MeetingProvider: req.MeetingProvider,
+		IdempotencyKey:  req.IdempotencyKey,
 	})
 	if err != nil {
 		handleTeachingError(c, err)
@@ -291,11 +313,77 @@ func (h *Handler) updateTimezone(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"timezone": tz})
 }
 
+func (h *Handler) listMeetingConnections(c *gin.Context) {
+	academyID, caller, ok := requireTeachingContext(c)
+	if !ok {
+		return
+	}
+	conns, err := h.svc.ListMeetingConnections(c.Request.Context(), academyID, caller)
+	if err != nil {
+		handleTeachingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"connections": conns})
+}
+
+func (h *Handler) connectMeetingProvider(c *gin.Context) {
+	academyID, caller, ok := requireTeachingContext(c)
+	if !ok {
+		return
+	}
+	view, err := h.svc.StartMeetingOAuth(c.Request.Context(), academyID, caller, c.Param("provider"))
+	if err != nil {
+		handleTeachingError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+func (h *Handler) disconnectMeetingProvider(c *gin.Context) {
+	academyID, caller, ok := requireTeachingContext(c)
+	if !ok {
+		return
+	}
+	if err := h.svc.DisconnectMeetingProvider(c.Request.Context(), academyID, caller, c.Param("provider")); err != nil {
+		handleTeachingError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *Handler) handleMeetingCallback(c *gin.Context) {
+	if h.centralCallbackHost != "" {
+		reqHost := strings.ToLower(c.Request.Host)
+		if hostOnly, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = hostOnly
+		}
+		if reqHost != h.centralCallbackHost {
+			c.JSON(http.StatusBadRequest, gin.H{"error": domain.ErrInvalidOAuthState.Error()})
+			return
+		}
+	}
+	res, err := h.svc.HandleMeetingCallback(
+		c.Request.Context(),
+		c.Param("provider"),
+		c.Query("code"),
+		c.Query("state"),
+		c.Query("error"),
+	)
+	if err != nil {
+		handleTeachingError(c, err)
+		return
+	}
+	c.Redirect(http.StatusFound, res.RedirectURL)
+}
+
 func handleTeachingError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidSessionWindow),
 		errors.Is(err, domain.ErrInvalidTimezone),
-		errors.Is(err, domain.ErrInvalidAttendanceStatus):
+		errors.Is(err, domain.ErrInvalidAttendanceStatus),
+		errors.Is(err, domain.ErrInvalidMeetingURL),
+		errors.Is(err, domain.ErrInvalidMeetingProvider),
+		errors.Is(err, domain.ErrInvalidOAuthState):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrForbiddenScope):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
@@ -310,8 +398,13 @@ func handleTeachingError(c *gin.Context, err error) {
 		errors.Is(err, domain.ErrInvalidSessionTransition),
 		errors.Is(err, domain.ErrDuplicateIdempotency),
 		errors.Is(err, domain.ErrIdempotencyConflict),
-		errors.Is(err, domain.ErrClassGroupInactive):
+		errors.Is(err, domain.ErrClassGroupInactive),
+		errors.Is(err, domain.ErrProviderNotConnected):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	case errors.Is(err, domain.ErrMeetingProviderDisabled):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+	case errors.Is(err, domain.ErrMeetingProviderFailed):
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 	default:
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "teaching operation failed"})
 	}

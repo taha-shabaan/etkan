@@ -127,6 +127,7 @@ export interface SessionView {
   timezone: string;
   status: SessionStatus;
   meeting_url?: string;
+  meeting_provider?: string;
 }
 
 export interface AttendanceView {
@@ -139,6 +140,22 @@ export interface AttendanceView {
 
 export interface SessionDetailView extends SessionView {
   attendance: AttendanceView[];
+}
+
+export type MeetingProviderKey = "zoom" | "google_meet";
+
+export interface MeetingConnectionView {
+  provider: MeetingProviderKey;
+  configured: boolean;
+  connected: boolean;
+  account_email?: string;
+  connected_at?: string;
+}
+
+export interface MeetingConnectView {
+  provider: MeetingProviderKey;
+  auth_url: string;
+  redirect_uri: string;
 }
 
 export class ApiError extends Error {
@@ -455,6 +472,7 @@ export const api = {
       starts_at: string;
       ends_at: string;
       meeting_url?: string;
+      meeting_provider?: "auto" | "manual" | "zoom" | "google_meet";
       idempotency_key?: string;
     },
     slug?: string | null
@@ -504,4 +522,22 @@ export const api = {
       body: JSON.stringify({ timezone }),
       academySlug: slug,
     }),
+
+  listMeetingConnections: (slug?: string | null) =>
+    apiFetch<{ connections: MeetingConnectionView[] }>(
+      "/academy/teaching/integrations/meetings",
+      { academySlug: slug }
+    ),
+
+  connectMeetingProvider: (provider: MeetingProviderKey, slug?: string | null) =>
+    apiFetch<MeetingConnectView>(
+      `/academy/teaching/integrations/meetings/${encodeURIComponent(provider)}/connect`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  disconnectMeetingProvider: (provider: MeetingProviderKey, slug?: string | null) =>
+    apiFetch<void>(
+      `/academy/teaching/integrations/meetings/${encodeURIComponent(provider)}`,
+      { method: "DELETE", academySlug: slug }
+    ),
 };

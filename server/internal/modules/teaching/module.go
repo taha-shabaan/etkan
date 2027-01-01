@@ -22,13 +22,14 @@ func NewModule(
 	academyFacade academycontracts.Facade,
 	outboxWriter outbox.Writer,
 	clk clock.Clock,
+	meetingDeps app.MeetingDeps,
 	subdomainMW gin.HandlerFunc,
 	requireAuthMW gin.HandlerFunc,
 ) *Module {
-	svc := app.NewService(repo, txManager, academyFacade, outboxWriter, clk)
+	svc := app.NewService(repo, txManager, academyFacade, outboxWriter, clk, meetingDeps)
 	return &Module{
 		service: svc,
-		handler: teachinghttp.NewHandler(svc, subdomainMW, requireAuthMW),
+		handler: teachinghttp.NewHandler(svc, subdomainMW, requireAuthMW, meetingDeps.CallbackBaseURL),
 	}
 }
 
