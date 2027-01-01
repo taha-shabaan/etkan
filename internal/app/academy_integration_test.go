@@ -394,7 +394,7 @@ func TestAcademyPostgresIntegration(t *testing.T) {
 		t.Fatalf("seed user: %v", err)
 	}
 	if _, err := pool.Exec(t.Context(),
-		`INSERT INTO organization_memberships (org_id, user_id, role, status) VALUES ($1, $2, 'owner', 'active')`,
+		`INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1, $2, 'active')`,
 		otherAc.ID, userID,
 	); err != nil {
 		t.Fatalf("seed membership: %v", err)

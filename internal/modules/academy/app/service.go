@@ -8,6 +8,7 @@ import (
 	"github.com/etkan/server/internal/modules/academy/domain"
 	"github.com/etkan/server/internal/platform/events/outbox"
 	"github.com/etkan/server/internal/shared/contracts/clock"
+	"github.com/etkan/server/internal/shared/contracts/iamreader"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/google/uuid"
 )
@@ -17,16 +18,21 @@ const DefaultBaseDomain = "etkan.com"
 // Service implements Academy Bounded Context use cases and satisfies contracts.Facade.
 type Service struct {
 	repo       domain.Repository
+	rbacRepo   domain.RBACRepository
 	txManager  unitofwork.TxManager
 	outbox     outbox.Writer
 	clock      clock.Clock
 	baseDomain string
 }
 
-var _ contracts.Facade = (*Service)(nil)
+var (
+	_ contracts.Facade = (*Service)(nil)
+	_ iamreader.Reader = (*Service)(nil)
+)
 
 func NewService(
 	repo domain.Repository,
+	rbacRepo domain.RBACRepository,
 	txManager unitofwork.TxManager,
 	outboxWriter outbox.Writer,
 	clk clock.Clock,
@@ -38,6 +44,7 @@ func NewService(
 	}
 	return &Service{
 		repo:       repo,
+		rbacRepo:   rbacRepo,
 		txManager:  txManager,
 		outbox:     outboxWriter,
 		clock:      clk,
@@ -53,7 +60,8 @@ type RegisterAcademyInput struct {
 }
 
 func (s *Service) RegisterAcademy(ctx context.Context, input RegisterAcademyInput) (contracts.AcademyView, error) {
-	a, err := domain.NewAcademy(input.Name, input.Slug, input.DefaultLocale, s.clock.Now())
+	now := s.clock.Now()
+	a, err := domain.NewAcademy(input.Name, input.Slug, input.DefaultLocale, now)
 	if err != nil {
 		return contracts.AcademyView{}, err
 	}
@@ -61,6 +69,12 @@ func (s *Service) RegisterAcademy(ctx context.Context, input RegisterAcademyInpu
 	writeFn := func(txCtx context.Context) error {
 		if err := s.repo.Create(txCtx, a); err != nil {
 			return err
+		}
+		if s.rbacRepo != nil {
+			builtIns := domain.DefaultBuiltInRoles(a.ID, now)
+			if err := s.rbacRepo.SeedRoles(txCtx, builtIns); err != nil {
+				return err
+			}
 		}
 		if s.outbox != nil {
 			if err := s.outbox.Append(txCtx, "academy", a.PullEvents()...); err != nil {
@@ -70,16 +84,17 @@ func (s *Service) RegisterAcademy(ctx context.Context, input RegisterAcademyInpu
 		return nil
 	}
 
-	if s.txManager != nil {
-		if err := s.txManager.WithinTx(ctx, writeFn); err != nil {
-			return contracts.AcademyView{}, err
-		}
-	} else {
-		if err := writeFn(ctx); err != nil {
-			return contracts.AcademyView{}, err
-		}
+	if err := s.withinTx(ctx, writeFn); err != nil {
+		return contracts.AcademyView{}, err
 	}
 	return s.toView(a), nil
+}
+
+func (s *Service) withinTx(ctx context.Context, fn func(context.Context) error) error {
+	if s.txManager != nil {
+		return s.txManager.WithinTx(ctx, fn)
+	}
+	return fn(ctx)
 }
 
 func (s *Service) GetByID(ctx context.Context, academyID string) (contracts.AcademyView, error) {
