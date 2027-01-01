@@ -27,4 +27,6 @@ type UserView struct {
 type Facade interface {
 	GetUserByID(ctx context.Context, userID uuid.UUID) (UserView, error)
 	IsGuardianOf(ctx context.Context, academyID, guardianID, childID uuid.UUID) (bool, error)
+	ListChildIDsByGuardian(ctx context.Context, academyID, guardianID uuid.UUID) ([]uuid.UUID, error)
+	ListGuardianIDsByChild(ctx context.Context, academyID, childID uuid.UUID) ([]uuid.UUID, error)
 }

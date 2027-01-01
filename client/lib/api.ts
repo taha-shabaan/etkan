@@ -158,6 +158,41 @@ export interface MeetingConnectView {
   redirect_uri: string;
 }
 
+export type ConversationKind = "direct" | "class_group" | "announcement";
+export type ChatMessageType = "text" | "voice_note" | "image" | "file";
+
+export interface ConversationParticipantView {
+  user_id: string;
+  role: "member" | "observer";
+}
+
+export interface ConversationView {
+  id: string;
+  academy_id: string;
+  kind: ConversationKind;
+  title?: string;
+  class_group_id?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  participants?: ConversationParticipantView[];
+  read_only: boolean;
+}
+
+export interface ChatMessageView {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  message_type: ChatMessageType;
+  body?: string;
+  attachment_key?: string;
+  attachment_url?: string;
+  attachment_content_type?: string;
+  attachment_size_bytes?: number;
+  duration_seconds?: number;
+  created_at: string;
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -222,7 +257,7 @@ export async function apiFetch<T>(
   if (locale && !headers.has("X-Locale")) {
     headers.set("X-Locale", locale);
   }
-  if (rest.body && !headers.has("Content-Type")) {
+  if (rest.body && !(rest.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -540,4 +575,69 @@ export const api = {
       `/academy/teaching/integrations/meetings/${encodeURIComponent(provider)}`,
       { method: "DELETE", academySlug: slug }
     ),
+
+  listConversations: (slug?: string | null, scope?: "all") => {
+    const qs = scope === "all" ? "?scope=all" : "";
+    return apiFetch<{ conversations: ConversationView[] }>(
+      `/academy/communication/conversations${qs}`,
+      { academySlug: slug }
+    );
+  },
+
+  createDirectConversation: (recipientUserId: string, slug?: string | null) =>
+    apiFetch<ConversationView>("/academy/communication/conversations/direct", {
+      method: "POST",
+      body: JSON.stringify({ recipient_user_id: recipientUserId }),
+      academySlug: slug,
+    }),
+
+  createAnnouncement: (title: string, slug?: string | null) =>
+    apiFetch<ConversationView>("/academy/communication/conversations/announcements", {
+      method: "POST",
+      body: JSON.stringify({ title }),
+      academySlug: slug,
+    }),
+
+  listMessages: (conversationId: string, slug?: string | null) =>
+    apiFetch<{ messages: ChatMessageView[] }>(
+      `/academy/communication/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { academySlug: slug }
+    ),
+
+  sendTextMessage: (conversationId: string, body: string, slug?: string | null) =>
+    apiFetch<ChatMessageView>(
+      `/academy/communication/conversations/${encodeURIComponent(conversationId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({ body }),
+        academySlug: slug,
+      }
+    ),
+
+  uploadChatAttachment: (
+    conversationId: string,
+    input: {
+      file: File;
+      messageType: "voice_note" | "image" | "file";
+      body?: string;
+      durationSeconds?: number;
+    },
+    slug?: string | null
+  ) => {
+    const form = new FormData();
+    form.append("file", input.file);
+    form.append("message_type", input.messageType);
+    if (input.body) form.append("body", input.body);
+    if (typeof input.durationSeconds === "number") {
+      form.append("duration_seconds", String(input.durationSeconds));
+    }
+    return apiFetch<ChatMessageView>(
+      `/academy/communication/conversations/${encodeURIComponent(conversationId)}/attachments`,
+      {
+        method: "POST",
+        body: form,
+        academySlug: slug,
+      }
+    );
+  },
 };

@@ -561,6 +561,36 @@ func (s *Service) IsGuardianOf(ctx context.Context, academyID, guardianID, child
 	return s.repo.IsGuardianOf(ctx, academyID, guardianID, childID)
 }
 
+func (s *Service) ListChildIDsByGuardian(ctx context.Context, academyID, guardianID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		children, err := s.repo.ListGuardianChildren(txCtx, academyID, guardianID)
+		if err != nil {
+			return err
+		}
+		ids = make([]uuid.UUID, 0, len(children))
+		for _, c := range children {
+			ids = append(ids, c.ID)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (s *Service) ListGuardianIDsByChild(ctx context.Context, academyID, childID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		var err error
+		ids, err = s.repo.ListChildGuardianIDs(txCtx, academyID, childID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func toUserView(u *domain.User) contracts.UserView {
 	return contracts.UserView{
 		ID:        u.ID.String(),

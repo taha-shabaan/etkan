@@ -200,6 +200,13 @@ func (r *Repository) ListGuardianChildren(ctx context.Context, academyID, guardi
 	return out, nil
 }
 
+func (r *Repository) ListChildGuardianIDs(ctx context.Context, academyID, childID uuid.UUID) ([]uuid.UUID, error) {
+	return r.q.ListChildGuardianIDs(ctx, sqlcgen.ListChildGuardianIDsParams{
+		OrgID:       academyID,
+		ChildUserID: childID,
+	})
+}
+
 func (r *Repository) UpdateAccountProfile(ctx context.Context, userID uuid.UUID, firstName, lastName string, now time.Time) error {
 	rows, err := r.q.UpdateAccountProfile(ctx, sqlcgen.UpdateAccountProfileParams{
 		ID:        userID,

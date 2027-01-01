@@ -8,10 +8,13 @@ import (
 	"log/slog"
 	"time"
 
+	storagenoop "github.com/etkan/server/internal/infrastructure/storage/noop"
 	"github.com/etkan/server/internal/modules/academy"
 	academymem "github.com/etkan/server/internal/modules/academy/adapters/memory"
 	academypg "github.com/etkan/server/internal/modules/academy/adapters/postgres"
 	academydomain "github.com/etkan/server/internal/modules/academy/domain"
+	"github.com/etkan/server/internal/modules/communication"
+	commpg "github.com/etkan/server/internal/modules/communication/adapters/postgres"
 	"github.com/etkan/server/internal/modules/identity"
 	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
 	"github.com/etkan/server/internal/modules/teaching"
@@ -59,6 +62,7 @@ type Options struct {
 	OAuthStateSecret     string
 	OAuthTokenEncryptKey string
 	OAuthFrontendScheme  string
+	ChatChannelPrefix    string
 }
 
 // ExternalPorts holds swappable infrastructure and third-party adapters.
@@ -77,14 +81,22 @@ type ExternalPorts struct {
 
 // Application exposes the wired Gin router, EventBus, TokenManager, and Outbox dispatcher.
 type Application struct {
-	Router       *gin.Engine
-	EventBus     contractbus.EventBus
-	Outbox       outbox.Store
-	Dispatcher   *outbox.Dispatcher
-	Academy      *academy.Module
-	Identity     *identity.Module
-	Teaching     *teaching.Module
-	TokenManager security.TokenManager
+	Router        *gin.Engine
+	EventBus      contractbus.EventBus
+	Outbox        outbox.Store
+	Dispatcher    *outbox.Dispatcher
+	Academy       *academy.Module
+	Identity      *identity.Module
+	Teaching      *teaching.Module
+	Communication *communication.Module
+	TokenManager  security.TokenManager
+}
+
+// Close releases background resources (such as Redis Pub/Sub subscriptions).
+func (a *Application) Close() {
+	if a.Communication != nil {
+		a.Communication.Close()
+	}
 }
 
 // New constructs the full Etkan Modular Monolith through one composition root.
@@ -165,7 +177,12 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	var (
 		identityMod *identity.Module
 		teachingMod *teaching.Module
+		commMod     *communication.Module
 	)
+	storageClient := ports.Storage
+	if storageClient == nil {
+		storageClient = storagenoop.New(logger)
+	}
 	if ports.DB != nil {
 		identityMod = identity.NewModule(
 			identitypg.NewRepository(ports.DB),
@@ -209,6 +226,21 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
 		)
+		commMod = communication.NewModule(
+			commpg.NewRepository(ports.DB),
+			txManager,
+			academyMod.Facade(),
+			identityMod.Facade(),
+			lazyIAM,
+			storageClient,
+			ports.Redis,
+			opts.ChatChannelPrefix,
+			corsOrigins,
+			logger,
+			clk,
+			academyMod.SubdomainMiddleware(),
+			requireAuthMW,
+		)
 	}
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
@@ -221,15 +253,19 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if teachingMod != nil {
 		teachingMod.MountRoutes(v1)
 	}
+	if commMod != nil {
+		commMod.MountRoutes(v1)
+	}
 
 	return &Application{
-		Router:       router,
-		EventBus:     eventBus,
-		Outbox:       outboxStore,
-		Dispatcher:   dispatcher,
-		Academy:      academyMod,
-		Identity:     identityMod,
-		Teaching:     teachingMod,
-		TokenManager: tokenMgr,
+		Router:        router,
+		EventBus:      eventBus,
+		Outbox:        outboxStore,
+		Dispatcher:    dispatcher,
+		Academy:       academyMod,
+		Identity:      identityMod,
+		Teaching:      teachingMod,
+		Communication: commMod,
+		TokenManager:  tokenMgr,
 	}, nil
 }

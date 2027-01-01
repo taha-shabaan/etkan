@@ -434,6 +434,38 @@ func (q *Queries) LinkGuardianChild(ctx context.Context, arg LinkGuardianChildPa
 	return err
 }
 
+const listChildGuardianIDs = `-- name: ListChildGuardianIDs :many
+SELECT guardian_user_id
+FROM identity_guardian_children
+WHERE org_id = $1 AND child_user_id = $2
+ORDER BY created_at ASC
+`
+
+type ListChildGuardianIDsParams struct {
+	OrgID       uuid.UUID
+	ChildUserID uuid.UUID
+}
+
+func (q *Queries) ListChildGuardianIDs(ctx context.Context, arg ListChildGuardianIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listChildGuardianIDs, arg.OrgID, arg.ChildUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var guardian_user_id uuid.UUID
+		if err := rows.Scan(&guardian_user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, guardian_user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGuardianChildren = `-- name: ListGuardianChildren :many
 SELECT u.id, u.email, u.password_hash, u.first_name, u.last_name, u.status, u.is_child, u.child_org_id, u.username, u.pin_hash, u.primary_guardian_id, u.created_at, u.updated_at
 FROM identity_guardian_children gc
