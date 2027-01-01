@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "@/components/auth/useSession";
 import { StudentProgressFeed } from "@/components/curriculum/StudentProgressFeed";
+import { LiveGamificationPanel } from "@/components/gamification/LiveGamificationPanel";
 import { ApiError, api } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
 import {
@@ -570,7 +571,18 @@ export function StudentPortal() {
                   ٣ قوالب تفاعلية خفيفة يمكنك لعبها الآن كواجب من المدرس أو تدريب حر لكسب XP
                 </p>
               </div>
-              <MiniGamesPlayable onWin={handleGameWin} />
+              {session.isAuthenticated ? (
+                <LiveGamificationPanel
+                  slug={session.slug}
+                  studentId={
+                    session.me?.user_type === "child_profile"
+                      ? session.me.user.id
+                      : undefined
+                  }
+                />
+              ) : (
+                <MiniGamesPlayable onWin={handleGameWin} />
+              )}
             </div>
           )}
 

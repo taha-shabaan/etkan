@@ -25,4 +25,10 @@ export const queryKeys = {
   progressLogsPrefix: ["curriculum", "progressLogs"] as const,
   progressLogs: (slug: string | null, studentId?: string, subjectCode?: string) =>
     ["curriculum", "progressLogs", slug ?? "default", studentId ?? "all", subjectCode ?? "all"] as const,
+  gamificationChallenges: (slug: string | null) =>
+    ["gamification", "challenges", slug ?? "default"] as const,
+  gamificationProfile: (slug: string | null, studentId?: string) =>
+    ["gamification", "profile", slug ?? "default", studentId ?? "me"] as const,
+  gamificationLeaderboard: (slug: string | null) =>
+    ["gamification", "leaderboard", slug ?? "default"] as const,
 };

@@ -361,6 +361,47 @@ export interface ProgressLogView {
   extension?: QuranRecitationPayload | ArabicProgressPayload | Record<string, unknown>;
 }
 
+export type MiniGameTemplate = "sequence" | "match" | "quiz";
+
+export interface GamificationChallengeView {
+  id: string;
+  academy_id: string;
+  subject_code: string;
+  template: MiniGameTemplate;
+  title: string;
+  content_payload: Record<string, unknown>;
+  xp_reward: number;
+  is_practice: boolean;
+  assigned_student_id?: string;
+  class_group_id?: string;
+  created_by: string;
+  status: string;
+  created_at: string;
+}
+
+export interface GamificationProfileView {
+  academy_id: string;
+  student_id: string;
+  total_xp: number;
+  level: number;
+  current_streak: number;
+  longest_streak: number;
+  leaderboard_opt_in: boolean;
+  display_mode: "real_name" | "pseudonym";
+  pseudonym: string;
+  badges: Array<{ code: string; earned_at: string }>;
+}
+
+export interface LeaderboardEntryView {
+  student_id: string;
+  display_name: string;
+  display_mode: "real_name" | "pseudonym";
+  total_xp: number;
+  level: number;
+  current_streak: number;
+  rank: number;
+}
+
 export const api = {
   getCurrentAcademy: (slug?: string | null, locale?: "ar" | "en") =>
     apiFetch<{ academy: AcademyView; request_locale: "ar" | "en"; direction: "rtl" | "ltr" }>(
@@ -738,4 +779,71 @@ export const api = {
       { academySlug: slug }
     );
   },
+
+  listGamificationChallenges: (subjectCode?: string, slug?: string | null) => {
+    const qs = subjectCode ? `?subject_code=${encodeURIComponent(subjectCode)}` : "";
+    return apiFetch<{ challenges: GamificationChallengeView[] }>(
+      `/academy/gamification/challenges${qs}`,
+      { academySlug: slug }
+    );
+  },
+
+  createGamificationChallenge: (
+    input: {
+      subject_code: string;
+      template: MiniGameTemplate;
+      title: string;
+      content_payload: Record<string, unknown>;
+      xp_reward?: number;
+      is_practice?: boolean;
+      assigned_student_id?: string;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<GamificationChallengeView>("/academy/gamification/challenges", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  completeGamificationChallenge: (
+    challengeId: string,
+    scorePercent: number,
+    slug?: string | null
+  ) =>
+    apiFetch<{ already_awarded: boolean; xp_awarded: number; profile: GamificationProfileView }>(
+      `/academy/gamification/challenges/${encodeURIComponent(challengeId)}/complete`,
+      {
+        method: "POST",
+        body: JSON.stringify({ score_percent: scorePercent }),
+        academySlug: slug,
+      }
+    ),
+
+  getGamificationProfile: (studentId?: string, slug?: string | null) => {
+    const qs = studentId ? `?student_id=${encodeURIComponent(studentId)}` : "";
+    return apiFetch<GamificationProfileView>(`/academy/gamification/profile${qs}`, {
+      academySlug: slug,
+    });
+  },
+
+  updateGamificationPrivacy: (
+    input: {
+      student_id?: string;
+      leaderboard_opt_in: boolean;
+      display_mode: "real_name" | "pseudonym";
+      pseudonym?: string;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<GamificationProfileView>("/academy/gamification/profile/privacy", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  getGamificationLeaderboard: (slug?: string | null) =>
+    apiFetch<{ leaderboard: LeaderboardEntryView[] }>("/academy/gamification/leaderboard", {
+      academySlug: slug,
+    }),
 };
