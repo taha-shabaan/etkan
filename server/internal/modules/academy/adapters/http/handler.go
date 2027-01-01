@@ -33,13 +33,25 @@ type UseCases interface {
 	DeleteCustomRole(ctx context.Context, academyID, roleID uuid.UUID) error
 	SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID, callerIsOwner bool) error
 	ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]app.MemberRoleView, error)
+	CreateClassGroup(ctx context.Context, academyID uuid.UUID, caller app.CallerScope, input app.CreateClassGroupInput) (app.ClassGroupView, error)
+	ListClassGroups(ctx context.Context, academyID uuid.UUID, caller app.CallerScope, filterTeacherID *uuid.UUID) ([]app.ClassGroupView, error)
+	GetClassGroup(ctx context.Context, academyID, groupID uuid.UUID, caller app.CallerScope) (app.ClassGroupView, error)
+	EnrollStudentInClassGroup(ctx context.Context, academyID, groupID, studentID uuid.UUID, caller app.CallerScope) error
+	ListClassGroupStudentIDs(ctx context.Context, academyID, groupID uuid.UUID, caller app.CallerScope) ([]string, error)
+	ReassignClassGroup(ctx context.Context, academyID, groupID, newTeacherID uuid.UUID, reason string, caller app.CallerScope) (app.ReassignClassGroupResult, error)
+	ListClassGroupReassignments(ctx context.Context, academyID, groupID uuid.UUID, caller app.CallerScope) ([]app.ClassGroupReassignmentView, error)
+	ListTeachers(ctx context.Context, academyID uuid.UUID, caller app.CallerScope) ([]app.TeacherView, error)
+	DeactivateTeacher(ctx context.Context, academyID, teacherID uuid.UUID, caller app.CallerScope) (app.DeactivateTeacherResult, error)
+	ListStudents(ctx context.Context, academyID uuid.UUID, caller app.CallerScope) ([]app.StudentView, error)
+	GetStudent(ctx context.Context, academyID, studentID uuid.UUID, caller app.CallerScope) (app.StudentView, error)
 }
 
-// Handler exposes Academy registration, subdomain resolution, and RBAC endpoints.
+// Handler exposes Academy registration, subdomain resolution, RBAC, and roster isolation endpoints.
 type Handler struct {
 	svc            UseCases
 	baseDomain     string
 	authMiddleware []gin.HandlerFunc
+	requireAuthMW  gin.HandlerFunc
 }
 
 func NewHandler(svc UseCases, baseDomain string, authMiddleware ...gin.HandlerFunc) *Handler {
@@ -48,6 +60,11 @@ func NewHandler(svc UseCases, baseDomain string, authMiddleware ...gin.HandlerFu
 		baseDomain:     baseDomain,
 		authMiddleware: authMiddleware,
 	}
+}
+
+// SetRequireAuth configures the authentication middleware used by fine-grained roster routes.
+func (h *Handler) SetRequireAuth(mw gin.HandlerFunc) {
+	h.requireAuthMW = mw
 }
 
 // Mount attaches Academy routes directly under /api/v1.
@@ -59,6 +76,7 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	scoped.GET("/current", h.currentAcademy)
 
 	h.mountRBAC(scoped)
+	h.mountRoster(scoped)
 }
 
 type registerAcademyRequest struct {

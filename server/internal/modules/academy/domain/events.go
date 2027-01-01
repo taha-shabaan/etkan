@@ -8,10 +8,12 @@ import (
 )
 
 const (
-	EventTypeAcademyRegistered   = "academy.registered"
-	EventTypeAcademyGraceStarted = "academy.subscription.grace_period_started"
-	EventTypeAcademySoftLocked   = "academy.subscription.soft_locked"
-	EventTypeAcademyReactivated  = "academy.subscription.reactivated"
+	EventTypeAcademyRegistered           = "academy.registered"
+	EventTypeAcademyGraceStarted         = "academy.subscription.grace_period_started"
+	EventTypeAcademySoftLocked           = "academy.subscription.soft_locked"
+	EventTypeAcademyReactivated          = "academy.subscription.reactivated"
+	EventTypeTeacherDeactivated          = "academy.teacher.deactivated"
+	EventTypeClassGroupTeacherReassigned = "academy.class_group.teacher_reassigned"
 )
 
 type AcademyRegistered struct {
@@ -64,4 +66,44 @@ func NewAcademyReactivated(academyID uuid.UUID, now time.Time) AcademyReactivate
 	base := event.NewBase(EventTypeAcademyReactivated, academyID, academyID)
 	base.Timestamp = now.UTC()
 	return AcademyReactivated{Base: base}
+}
+
+type TeacherDeactivated struct {
+	event.Base
+	TeacherID        uuid.UUID `json:"teacher_id"`
+	DeactivatedBy    uuid.UUID `json:"deactivated_by"`
+	ActiveGroupCount int       `json:"active_group_count"`
+}
+
+func NewTeacherDeactivated(academyID, teacherID, actorID uuid.UUID, activeGroupCount int, now time.Time) TeacherDeactivated {
+	base := event.NewBase(EventTypeTeacherDeactivated, academyID, teacherID)
+	base.Timestamp = now.UTC()
+	return TeacherDeactivated{
+		Base:             base,
+		TeacherID:        teacherID,
+		DeactivatedBy:    actorID,
+		ActiveGroupCount: activeGroupCount,
+	}
+}
+
+type ClassGroupTeacherReassigned struct {
+	event.Base
+	ClassGroupID      uuid.UUID `json:"class_group_id"`
+	PreviousTeacherID uuid.UUID `json:"previous_teacher_id"`
+	NewTeacherID      uuid.UUID `json:"new_teacher_id"`
+	ReassignedBy      uuid.UUID `json:"reassigned_by"`
+	Reason            string    `json:"reason"`
+}
+
+func NewClassGroupTeacherReassigned(academyID, classGroupID, previousTeacherID, newTeacherID, actorID uuid.UUID, reason string, now time.Time) ClassGroupTeacherReassigned {
+	base := event.NewBase(EventTypeClassGroupTeacherReassigned, academyID, classGroupID)
+	base.Timestamp = now.UTC()
+	return ClassGroupTeacherReassigned{
+		Base:              base,
+		ClassGroupID:      classGroupID,
+		PreviousTeacherID: previousTeacherID,
+		NewTeacherID:      newTeacherID,
+		ReassignedBy:      actorID,
+		Reason:            reason,
+	}
 }

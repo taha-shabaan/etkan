@@ -62,3 +62,9 @@ func (m *Module) SubdomainMiddleware() gin.HandlerFunc {
 func (m *Module) AssignRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
 	return m.service.AssignRoleByCode(ctx, academyID, userID, roleCode)
 }
+
+// ConfigureRoster wires the RosterRepository and auth-only middleware for teacher-isolated roster routes.
+func (m *Module) ConfigureRoster(repo domain.RosterRepository, requireAuthMW gin.HandlerFunc) {
+	m.service.SetRosterRepository(repo)
+	m.handler.SetRequireAuth(requireAuthMW)
+}
