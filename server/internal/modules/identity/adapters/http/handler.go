@@ -25,7 +25,10 @@ const refreshCookiePath = "/api/v1/academy/identity/auth"
 // UseCases defines Identity commands & queries invoked by this HTTP adapter.
 type UseCases interface {
 	SignupAcademyOwner(ctx context.Context, input app.SignupAcademyOwnerInput) (app.AcademySignupResult, error)
+	SelfRegister(ctx context.Context, input app.SelfRegisterInput) (app.AuthResult, error)
 	CreateInvitation(ctx context.Context, input app.CreateInvitationInput) (app.InvitationResult, error)
+	ListInvitations(ctx context.Context, academyID uuid.UUID) ([]app.InvitationView, error)
+	RevokeInvitation(ctx context.Context, academyID, invitationID uuid.UUID) error
 	JoinByInvitation(ctx context.Context, input app.JoinByInvitationInput) (app.AuthResult, error)
 	LoginAdult(ctx context.Context, academyID uuid.UUID, rawEmail, rawPassword string) (app.AuthResult, error)
 	RefreshSession(ctx context.Context, academyID uuid.UUID, rawRefreshToken string) (app.AuthResult, error)
@@ -68,7 +71,8 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 		scoped.Use(h.subdomainMW)
 	}
 
-	// Public Academy-scoped onboarding, adult login, refresh/logout & Child PIN sign-in
+	// Public Academy-scoped onboarding, self-registration, adult login, refresh/logout & Child PIN sign-in
+	scoped.POST("/register", h.selfRegister)
 	scoped.POST("/join/:code", h.joinByInvitation)
 	scoped.POST("/auth/login", h.loginAdult)
 	scoped.POST("/auth/refresh", h.refreshSession)
@@ -82,7 +86,9 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	}
 
 	authed.GET("/me", h.me)
+	authed.GET("/invitations", h.listInvitations)
 	authed.POST("/invitations", h.createInvitation)
+	authed.POST("/invitations/:invitationId/revoke", h.revokeInvitation)
 	authed.POST("/children", h.createChildProfile)
 	authed.GET("/guardian/children", h.listGuardianChildren)
 	authed.POST("/guardian/switch-child/:childId", h.switchToChild)
@@ -171,6 +177,92 @@ func (h *Handler) signupAcademyOwner(c *gin.Context) {
 	}
 	h.writeSessionCookies(c, res.Auth)
 	c.JSON(http.StatusCreated, res)
+}
+
+type selfRegisterRequest struct {
+	RoleCode  string `json:"role_code" binding:"required"`
+	Email     string `json:"email" binding:"required"`
+	Password  string `json:"password" binding:"required"`
+	FirstName string `json:"first_name" binding:"required"`
+	LastName  string `json:"last_name" binding:"required"`
+}
+
+func (h *Handler) selfRegister(c *gin.Context) {
+	academyView, academyID, ok := academyFromContext(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	var req selfRegisterRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid registration payload"})
+		return
+	}
+	res, err := h.svc.SelfRegister(c.Request.Context(), app.SelfRegisterInput{
+		AcademyID:             academyID,
+		AllowSelfRegistration: academyView.AllowSelfRegistration,
+		RoleCode:              req.RoleCode,
+		Email:                 req.Email,
+		Password:              req.Password,
+		FirstName:             req.FirstName,
+		LastName:              req.LastName,
+	})
+	if err != nil {
+		handleIdentityError(c, err)
+		return
+	}
+	h.writeSessionCookies(c, res)
+	c.JSON(http.StatusCreated, res)
+}
+
+func (h *Handler) listInvitations(c *gin.Context) {
+	_, academyID, ok := academyFromContext(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	ac, ok := auth.Get(c.Request.Context())
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	if !slices.Contains(ac.GetRoles(), "owner") && !ac.HasPermission("students.invite") && !ac.HasPermission("teachers.manage") && !ac.HasPermission("roles.manage") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "permission denied"})
+		return
+	}
+	items, err := h.svc.ListInvitations(c.Request.Context(), academyID)
+	if err != nil {
+		handleIdentityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"invitations": items})
+}
+
+func (h *Handler) revokeInvitation(c *gin.Context) {
+	_, academyID, ok := academyFromContext(c)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	ac, ok := auth.Get(c.Request.Context())
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	if !slices.Contains(ac.GetRoles(), "owner") && !ac.HasPermission("students.invite") && !ac.HasPermission("teachers.manage") && !ac.HasPermission("roles.manage") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "permission denied"})
+		return
+	}
+	invID, err := uuid.Parse(c.Param("invitationId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid invitation id"})
+		return
+	}
+	if err := h.svc.RevokeInvitation(c.Request.Context(), academyID, invID); err != nil {
+		handleIdentityError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "revoked"})
 }
 
 type loginRequest struct {
@@ -542,6 +634,7 @@ func handleIdentityError(c *gin.Context, err error) {
 		errors.Is(err, domain.ErrWeakPassword),
 		errors.Is(err, domain.ErrInvalidName),
 		errors.Is(err, domain.ErrInvalidInvitationRole),
+		errors.Is(err, domain.ErrInvalidSelfRegistrationRole),
 		errors.Is(err, domain.ErrInvalidChildUsername),
 		errors.Is(err, domain.ErrInvalidChildPIN),
 		errors.Is(err, domain.ErrInvitationExpired),
@@ -553,6 +646,7 @@ func handleIdentityError(c *gin.Context, err error) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrChildSettingsForbidden),
 		errors.Is(err, domain.ErrAccountDisabled),
+		errors.Is(err, domain.ErrSelfRegistrationDisabled),
 		errors.Is(err, domain.ErrGuardianNotLinked),
 		errors.Is(err, domain.ErrInvitationAcademyMismatch):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})

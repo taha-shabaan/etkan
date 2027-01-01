@@ -96,16 +96,17 @@ func DirectionForLocale(loc string) string {
 
 // Academy is the Aggregate Root for the Academy Bounded Context (ADR-0001, ADR-0008).
 type Academy struct {
-	ID              uuid.UUID
-	Name            string
-	Slug            Slug
-	Plan            string
-	Status          Status
-	DefaultLocale   Locale
-	GraceEndsAt     *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	uncommittedEvts []event.Event
+	ID                    uuid.UUID
+	Name                  string
+	Slug                  Slug
+	Plan                  string
+	Status                Status
+	DefaultLocale         Locale
+	AllowSelfRegistration bool
+	GraceEndsAt           *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+	uncommittedEvts       []event.Event
 }
 
 // NewAcademy constructs a valid Academy Aggregate and records AcademyRegistered.
@@ -128,17 +129,24 @@ func NewAcademy(name, rawSlug, rawLocale string, now time.Time) (*Academy, error
 	id := uuid.Must(uuid.NewV7())
 	ts := now.UTC()
 	a := &Academy{
-		ID:            id,
-		Name:          trimmedName,
-		Slug:          slug,
-		Plan:          "free_solo",
-		Status:        StatusActive,
-		DefaultLocale: loc,
-		CreatedAt:     ts,
-		UpdatedAt:     ts,
+		ID:                    id,
+		Name:                  trimmedName,
+		Slug:                  slug,
+		Plan:                  "free_solo",
+		Status:                StatusActive,
+		DefaultLocale:         loc,
+		AllowSelfRegistration: true,
+		CreatedAt:             ts,
+		UpdatedAt:             ts,
 	}
 	a.record(NewAcademyRegistered(id, trimmedName, slug.String(), loc.String(), ts))
 	return a, nil
+}
+
+// SetSelfRegistration enables or disables public Student/Guardian self-registration on the Academy subdomain.
+func (a *Academy) SetSelfRegistration(allowed bool, now time.Time) {
+	a.AllowSelfRegistration = allowed
+	a.UpdatedAt = now.UTC()
 }
 
 // EnterGracePeriod starts the 7-day Grace Period following a missed/expired SaaS Subscription renewal.

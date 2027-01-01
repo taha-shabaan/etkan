@@ -28,15 +28,16 @@ func NewRepository(pool *database.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, a *domain.Academy) error {
 	err := r.q.CreateAcademy(ctx, sqlcgen.CreateAcademyParams{
-		ID:            a.ID,
-		Name:          a.Name,
-		Slug:          a.Slug.String(),
-		Status:        string(a.Status),
-		Plan:          a.Plan,
-		DefaultLocale: a.DefaultLocale.String(),
-		GraceEndsAt:   normalizeTimePtr(a.GraceEndsAt),
-		CreatedAt:     a.CreatedAt,
-		UpdatedAt:     a.UpdatedAt,
+		ID:                    a.ID,
+		Name:                  a.Name,
+		Slug:                  a.Slug.String(),
+		Status:                string(a.Status),
+		Plan:                  a.Plan,
+		DefaultLocale:         a.DefaultLocale.String(),
+		AllowSelfRegistration: a.AllowSelfRegistration,
+		GraceEndsAt:           normalizeTimePtr(a.GraceEndsAt),
+		CreatedAt:             a.CreatedAt,
+		UpdatedAt:             a.UpdatedAt,
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -50,13 +51,14 @@ func (r *Repository) Create(ctx context.Context, a *domain.Academy) error {
 
 func (r *Repository) Save(ctx context.Context, a *domain.Academy) error {
 	rows, err := r.q.SaveAcademy(ctx, sqlcgen.SaveAcademyParams{
-		ID:            a.ID,
-		Name:          a.Name,
-		Status:        string(a.Status),
-		Plan:          a.Plan,
-		DefaultLocale: a.DefaultLocale.String(),
-		GraceEndsAt:   normalizeTimePtr(a.GraceEndsAt),
-		UpdatedAt:     a.UpdatedAt,
+		ID:                    a.ID,
+		Name:                  a.Name,
+		Status:                string(a.Status),
+		Plan:                  a.Plan,
+		DefaultLocale:         a.DefaultLocale.String(),
+		AllowSelfRegistration: a.AllowSelfRegistration,
+		GraceEndsAt:           normalizeTimePtr(a.GraceEndsAt),
+		UpdatedAt:             a.UpdatedAt,
 	})
 	if err != nil {
 		return err
@@ -75,7 +77,7 @@ func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Academy
 		}
 		return nil, err
 	}
-	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.GraceEndsAt, row.CreatedAt, row.UpdatedAt), nil
+	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.AllowSelfRegistration, row.GraceEndsAt, row.CreatedAt, row.UpdatedAt), nil
 }
 
 func (r *Repository) GetBySlug(ctx context.Context, slug domain.Slug) (*domain.Academy, error) {
@@ -86,7 +88,7 @@ func (r *Repository) GetBySlug(ctx context.Context, slug domain.Slug) (*domain.A
 		}
 		return nil, err
 	}
-	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.GraceEndsAt, row.CreatedAt, row.UpdatedAt), nil
+	return toDomain(row.ID, row.Name, row.Slug, row.Status, row.Plan, row.DefaultLocale, row.AllowSelfRegistration, row.GraceEndsAt, row.CreatedAt, row.UpdatedAt), nil
 }
 
 func normalizeTimePtr(t *time.Time) *time.Time {
@@ -100,18 +102,20 @@ func normalizeTimePtr(t *time.Time) *time.Time {
 func toDomain(
 	id uuid.UUID,
 	name, slug, status, plan, defaultLocale string,
+	allowSelfRegistration bool,
 	graceEndsAt *time.Time,
 	createdAt, updatedAt time.Time,
 ) *domain.Academy {
 	return &domain.Academy{
-		ID:            id,
-		Name:          name,
-		Slug:          domain.Slug(slug),
-		Status:        domain.Status(status),
-		Plan:          plan,
-		DefaultLocale: domain.Locale(defaultLocale),
-		GraceEndsAt:   normalizeTimePtr(graceEndsAt),
-		CreatedAt:     createdAt.UTC(),
-		UpdatedAt:     updatedAt.UTC(),
+		ID:                    id,
+		Name:                  name,
+		Slug:                  domain.Slug(slug),
+		Status:                domain.Status(status),
+		Plan:                  plan,
+		DefaultLocale:         domain.Locale(defaultLocale),
+		AllowSelfRegistration: allowSelfRegistration,
+		GraceEndsAt:           normalizeTimePtr(graceEndsAt),
+		CreatedAt:             createdAt.UTC(),
+		UpdatedAt:             updatedAt.UTC(),
 	}
 }

@@ -170,15 +170,36 @@ func (s *Service) GetClassGroupSnapshot(ctx context.Context, academyID, groupID 
 	return snap, nil
 }
 
+// UpdateSelfRegistration toggles public Student/Guardian self-registration for an Academy.
+func (s *Service) UpdateSelfRegistration(ctx context.Context, academyID uuid.UUID, allowed bool) (contracts.AcademyView, error) {
+	var updated *domain.Academy
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		a, err := s.repo.GetByID(txCtx, academyID)
+		if err != nil {
+			return err
+		}
+		a.SetSelfRegistration(allowed, s.clock.Now())
+		if err := s.repo.Save(txCtx, a); err != nil {
+			return err
+		}
+		updated = a
+		return nil
+	}); err != nil {
+		return contracts.AcademyView{}, err
+	}
+	return s.toView(updated), nil
+}
+
 func (s *Service) toView(a *domain.Academy) contracts.AcademyView {
 	return contracts.AcademyView{
-		ID:            a.ID.String(),
-		Name:          a.Name,
-		Slug:          a.Slug.String(),
-		Subdomain:     a.Slug.String() + "." + s.baseDomain,
-		Plan:          a.Plan,
-		Status:        string(a.Status),
-		DefaultLocale: a.DefaultLocale.String(),
-		Direction:     a.DefaultLocale.Direction(),
+		ID:                    a.ID.String(),
+		Name:                  a.Name,
+		Slug:                  a.Slug.String(),
+		Subdomain:             a.Slug.String() + "." + s.baseDomain,
+		Plan:                  a.Plan,
+		Status:                string(a.Status),
+		DefaultLocale:         a.DefaultLocale.String(),
+		Direction:             a.DefaultLocale.Direction(),
+		AllowSelfRegistration: a.AllowSelfRegistration,
 	}
 }

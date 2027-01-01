@@ -5,15 +5,16 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AuthShell, type AuthLocale } from "@/components/auth/AuthShell";
+import { GuardianFirstChildStep } from "@/components/auth/GuardianFirstChildStep";
 import { useAcademySlug } from "@/components/auth/useAcademySlug";
 import { useSession } from "@/components/auth/useSession";
 import { LoadingSkeleton } from "@/components/ui/StateBlocks";
 import { ApiError, api } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
-import { resolveHomeUrl, resolvePostSignupUrl } from "@/lib/routing";
+import { resolveHomeUrl, resolvePostSignupUrl, withAcademyQuery } from "@/lib/routing";
 import { RESERVED_SUBDOMAIN_SLUGS } from "@/lib/subdomain";
 
-type EntryMode = "login" | "create";
+type EntryMode = "login" | "create" | "register";
 
 export function EntryPortal() {
   const router = useRouter();
@@ -46,6 +47,15 @@ export function EntryPortal() {
   const [ownerPassword, setOwnerPassword] = useState("");
   const [signupError, setSignupError] = useState<string | null>(null);
 
+  // Subdomain Student / Guardian Self-Registration state
+  const [regRole, setRegRole] = useState<"student" | "guardian">("student");
+  const [regFirstName, setRegFirstName] = useState("");
+  const [regLastName, setRegLastName] = useState("");
+  const [regEmail, setRegEmail] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regError, setRegError] = useState<string | null>(null);
+  const [guardianPendingSlug, setGuardianPendingSlug] = useState<string | null>(null);
+
   const isAR = locale === "ar";
   const effectiveLoginSlug = hostSlug ?? loginSlug;
 
@@ -57,12 +67,16 @@ export function EntryPortal() {
     retry: false,
   });
 
+  const allowSelfRegistration =
+    Boolean(hostSlug) &&
+    subdomainAcademyQuery.data?.academy.allow_self_registration === true;
+
   // Auto-redirect already-authenticated users straight to their role's dashboard.
   useEffect(() => {
-    if (session.isAuthenticated && session.me) {
+    if (!guardianPendingSlug && session.isAuthenticated && session.me) {
       router.replace(resolveHomeUrl(session.me, session.slug, hostSlug));
     }
-  }, [session.isAuthenticated, session.me, session.slug, hostSlug, router]);
+  }, [guardianPendingSlug, session.isAuthenticated, session.me, session.slug, hostSlug, router]);
 
   const loginMutation = useMutation({
     mutationFn: async () => {
@@ -199,11 +213,99 @@ export function EntryPortal() {
     loginMutation.mutate();
   };
 
+  const selfRegisterMutation = useMutation({
+    mutationFn: async () => {
+      if (!hostSlug) {
+        throw new ApiError(400, isAR ? "النطاق الفرعي مطلوب." : "Academy subdomain required.");
+      }
+      if (regPassword.trim().length < 8) {
+        throw new ApiError(
+          400,
+          isAR
+            ? "كلمة المرور يجب أن تتكون من 8 أحرف على الأقل."
+            : "Password must be at least 8 characters."
+        );
+      }
+      await api.selfRegister(
+        {
+          role_code: regRole,
+          first_name: regFirstName.trim(),
+          last_name: regLastName.trim(),
+          email: regEmail.trim(),
+          password: regPassword,
+        },
+        hostSlug
+      );
+      return api.getMe(hostSlug);
+    },
+    onSuccess: (me) => {
+      queryClient.setQueryData(queryKeys.me(hostSlug), me);
+      if (regRole === "guardian") {
+        setGuardianPendingSlug(hostSlug);
+        return;
+      }
+      router.replace(resolveHomeUrl(me, hostSlug, hostSlug));
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        if (err.status === 403) {
+          setRegError(
+            isAR
+              ? "التسجيل الذاتي مغلق حالياً في هذه الأكاديمية. تواصل مع الإدارة للحصول على رابط دعوة."
+              : "Self-registration is currently closed for this Academy. Ask your Academy for an invite link."
+          );
+          return;
+        }
+        if (err.status === 401) {
+          setRegError(
+            isAR
+              ? "هذا البريد مسجّل مسبقاً بكلمة مرور مختلفة. أدخل كلمة مرورك الحالية للانضمام."
+              : "This email already exists with a different password. Enter your existing password to join."
+          );
+          return;
+        }
+        setRegError(err.message);
+        return;
+      }
+      setRegError(isAR ? "تعذّر إتمام التسجيل حالياً." : "Could not complete registration.");
+    },
+  });
+
   const handleSignupSubmit = (e: FormEvent) => {
     e.preventDefault();
     setSignupError(null);
     signupMutation.mutate();
   };
+
+  const handleSelfRegisterSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setRegError(null);
+    selfRegisterMutation.mutate();
+  };
+
+  if (guardianPendingSlug !== null) {
+    return (
+      <AuthShell
+        locale={locale}
+        onToggleLocale={() => setLocale((l) => (l === "ar" ? "en" : "ar"))}
+        academySlugOverride={effectiveLoginSlug}
+        title={isAR ? "إضافة ملف طفلك الأول" : "Add your first Child Profile"}
+        subtitle={
+          isAR
+            ? "خطوة سريعة ليتمكن طفلك من الدخول باسم المستخدم ورمز PIN"
+            : "A quick step so your child can sign in with a username and PIN."
+        }
+      >
+        <GuardianFirstChildStep
+          slug={guardianPendingSlug}
+          locale={locale}
+          onDone={() =>
+            router.replace(withAcademyQuery("/student", guardianPendingSlug, hostSlug))
+          }
+        />
+      </AuthShell>
+    );
+  }
 
   // While checking active session or redirecting an authenticated user, avoid flashing the auth form.
   if (session.isLoading || (session.isAuthenticated && session.me)) {
@@ -225,16 +327,30 @@ export function EntryPortal() {
   }
 
   const brandName = subdomainAcademyQuery.data?.academy.name;
-  const activeMode: EntryMode = hostSlug ? "login" : mode;
+  const activeMode: EntryMode = hostSlug
+    ? allowSelfRegistration && mode === "register"
+      ? "register"
+      : "login"
+    : mode === "create"
+      ? "create"
+      : "login";
 
   const title = hostSlug
-    ? brandName
-      ? isAR
-        ? `تسجيل الدخول إلى ${brandName}`
-        : `Sign in to ${brandName}`
-      : isAR
-        ? "تسجيل الدخول إلى الأكاديمية"
-        : "Sign in to your Academy"
+    ? activeMode === "register"
+      ? brandName
+        ? isAR
+          ? `انضم إلى ${brandName}`
+          : `Join ${brandName}`
+        : isAR
+          ? "تسجيل طالب أو ولي أمر"
+          : "Student & Guardian Registration"
+      : brandName
+        ? isAR
+          ? `تسجيل الدخول إلى ${brandName}`
+          : `Sign in to ${brandName}`
+        : isAR
+          ? "تسجيل الدخول إلى الأكاديمية"
+          : "Sign in to your Academy"
     : activeMode === "create"
       ? isAR
         ? "إنشاء أكاديمية جديدة"
@@ -244,9 +360,13 @@ export function EntryPortal() {
         : "Sign in to your account";
 
   const subtitle = hostSlug
-    ? isAR
-      ? "سجّل الدخول بحسابك وسيتم توجيهك تلقائياً إلى لوحتك المخصصة."
-      : "Sign in and you will be routed automatically to your role's dashboard."
+    ? activeMode === "register"
+      ? isAR
+        ? "أنشئ حسابك كطالب بالغ أو ولي أمر للبدء فوراً في الحلقات والمتابعة."
+        : "Register as an adult Student or Guardian to join right away."
+      : isAR
+        ? "سجّل الدخول بحسابك وسيتم توجيهك تلقائياً إلى لوحتك المخصصة."
+        : "Sign in and you will be routed automatically to your role's dashboard."
     : activeMode === "create"
       ? isAR
         ? "أنشئ أكاديميتك القرآنية أو العربية بنطاقها الخاص وابدأ الإدارة فوراً."
@@ -308,6 +428,50 @@ export function EntryPortal() {
               }`}
             >
               {isAR ? "إنشاء أكاديمية" : "Create Academy"}
+            </button>
+          </div>
+        )}
+
+        {/* Subdomain segmented switcher (only when Academy has self-registration enabled) */}
+        {hostSlug && allowSelfRegistration && (
+          <div
+            role="tablist"
+            aria-label={isAR ? "الدخول أو التسجيل في الأكاديمية" : "Academy access mode"}
+            className="grid grid-cols-2 gap-1 rounded-xl border border-neutral-200/80 bg-neutral-100/70 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === "login"}
+              data-testid="entry-tab-login"
+              onClick={() => {
+                setMode("login");
+                setRegError(null);
+              }}
+              className={`rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                activeMode === "login"
+                  ? "bg-white text-neutral-950 shadow-2xs"
+                  : "text-neutral-600 hover:text-neutral-900"
+              }`}
+            >
+              {isAR ? "تسجيل الدخول" : "Sign In"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === "register"}
+              data-testid="entry-tab-self-register"
+              onClick={() => {
+                setMode("register");
+                setLoginError(null);
+              }}
+              className={`rounded-lg px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                activeMode === "register"
+                  ? "bg-white text-neutral-950 shadow-2xs"
+                  : "text-neutral-600 hover:text-neutral-900"
+              }`}
+            >
+              {isAR ? "تسجيل جديد" : "Register"}
             </button>
           </div>
         )}
@@ -407,6 +571,147 @@ export function EntryPortal() {
                 : isAR
                   ? "تسجيل الدخول"
                   : "Sign In"}
+            </button>
+          </form>
+        ) : activeMode === "register" ? (
+          <form onSubmit={handleSelfRegisterSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-neutral-700">
+                {isAR ? "نوع الحساب" : "Account type"}
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="self-reg-role-student"
+                  onClick={() => setRegRole("student")}
+                  className={`rounded-lg border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                    regRole === "student"
+                      ? "border-emerald-600 bg-emerald-50/80 text-emerald-950"
+                      : "border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50"
+                  }`}
+                >
+                  {isAR ? "طالب بالغ" : "Adult Student"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="self-reg-role-guardian"
+                  onClick={() => setRegRole("guardian")}
+                  className={`rounded-lg border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                    regRole === "guardian"
+                      ? "border-emerald-600 bg-emerald-50/80 text-emerald-950"
+                      : "border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50"
+                  }`}
+                >
+                  {isAR ? "ولي أمر (لأطفالي)" : "Guardian (for children)"}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="self-reg-first-name"
+                  className="mb-1.5 block text-xs font-medium text-neutral-700"
+                >
+                  {isAR ? "الاسم الأول" : "First name"}
+                </label>
+                <input
+                  id="self-reg-first-name"
+                  data-testid="self-reg-first-name"
+                  type="text"
+                  required
+                  value={regFirstName}
+                  onChange={(e) => setRegFirstName(e.target.value)}
+                  className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="self-reg-last-name"
+                  className="mb-1.5 block text-xs font-medium text-neutral-700"
+                >
+                  {isAR ? "اسم العائلة" : "Last name"}
+                </label>
+                <input
+                  id="self-reg-last-name"
+                  data-testid="self-reg-last-name"
+                  type="text"
+                  required
+                  value={regLastName}
+                  onChange={(e) => setRegLastName(e.target.value)}
+                  className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="self-reg-email"
+                className="mb-1.5 block text-xs font-medium text-neutral-700"
+              >
+                {isAR ? "البريد الإلكتروني" : "Email address"}
+              </label>
+              <input
+                id="self-reg-email"
+                data-testid="self-reg-email"
+                type="email"
+                dir="ltr"
+                required
+                autoComplete="email"
+                value={regEmail}
+                onChange={(e) => setRegEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="self-reg-password"
+                className="mb-1.5 block text-xs font-medium text-neutral-700"
+              >
+                {isAR ? "كلمة المرور (8 أحرف على الأقل)" : "Password (8+ characters)"}
+              </label>
+              <input
+                id="self-reg-password"
+                data-testid="self-reg-password"
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={regPassword}
+                onChange={(e) => setRegPassword(e.target.value)}
+                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+              />
+            </div>
+
+            {regError && (
+              <div
+                role="alert"
+                data-testid="self-reg-error"
+                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+              >
+                {regError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              data-testid="self-reg-submit"
+              disabled={selfRegisterMutation.isPending}
+              className="flex w-full items-center justify-center rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+            >
+              {selfRegisterMutation.isPending
+                ? isAR
+                  ? "جارٍ إنشاء الحساب..."
+                  : "Creating account..."
+                : regRole === "guardian"
+                  ? isAR
+                    ? "إنشاء حساب ولي الأمر"
+                    : "Create Guardian Account"
+                  : isAR
+                    ? "إنشاء حساب طالب بالغ"
+                    : "Create Adult Student Account"}
             </button>
           </form>
         ) : (
