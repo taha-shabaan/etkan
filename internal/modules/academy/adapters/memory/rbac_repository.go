@@ -141,6 +141,23 @@ func (r *RBACRepository) SetMemberRoles(_ context.Context, academyID, userID uui
 	return nil
 }
 
+func (r *RBACRepository) AddMemberRoleByCode(_ context.Context, academyID, userID uuid.UUID, roleCode string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, role := range r.roles[academyID] {
+		if role.Code == roleCode {
+			if r.memberRoles[academyID] == nil {
+				r.memberRoles[academyID] = make(map[uuid.UUID][]uuid.UUID)
+			}
+			if !slices.Contains(r.memberRoles[academyID][userID], role.ID) {
+				r.memberRoles[academyID][userID] = append(r.memberRoles[academyID][userID], role.ID)
+			}
+			return nil
+		}
+	}
+	return domain.ErrRoleNotFound
+}
+
 func (r *RBACRepository) ListMembersWithRoles(_ context.Context, academyID uuid.UUID) ([]domain.MemberRoleSummary, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

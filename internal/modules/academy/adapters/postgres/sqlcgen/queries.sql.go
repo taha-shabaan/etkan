@@ -192,6 +192,7 @@ func (q *Queries) GetAcademyRoleByID(ctx context.Context, arg GetAcademyRoleByID
 const insertAcademyMemberRole = `-- name: InsertAcademyMemberRole :exec
 INSERT INTO academy_member_roles (org_id, user_id, role_id)
 VALUES ($1, $2, $3)
+ON CONFLICT (org_id, user_id, role_id) DO NOTHING
 `
 
 type InsertAcademyMemberRoleParams struct {

@@ -203,6 +203,23 @@ func (r *RBACRepository) SetMemberRoles(ctx context.Context, academyID, userID u
 	return nil
 }
 
+func (r *RBACRepository) AddMemberRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
+	roles, err := r.q.ListAcademyRoles(ctx, academyID)
+	if err != nil {
+		return err
+	}
+	for _, role := range roles {
+		if role.Code == roleCode {
+			return r.q.InsertAcademyMemberRole(ctx, sqlcgen.InsertAcademyMemberRoleParams{
+				OrgID:  academyID,
+				UserID: userID,
+				RoleID: role.ID,
+			})
+		}
+	}
+	return domain.ErrRoleNotFound
+}
+
 func (r *RBACRepository) ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]domain.MemberRoleSummary, error) {
 	memberships, err := r.q.ListAcademyMemberships(ctx, academyID)
 	if err != nil {

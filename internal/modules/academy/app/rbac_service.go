@@ -114,6 +114,12 @@ func (s *Service) SetMemberRoles(ctx context.Context, academyID, userID uuid.UUI
 	})
 }
 
+func (s *Service) AssignRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error {
+	return s.withinTx(ctx, func(txCtx context.Context) error {
+		return s.rbacRepo.AddMemberRoleByCode(txCtx, academyID, userID, roleCode)
+	})
+}
+
 func (s *Service) ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]MemberRoleView, error) {
 	var rows []domain.MemberRoleSummary
 	if err := s.withinTx(ctx, func(txCtx context.Context) error {

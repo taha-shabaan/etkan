@@ -297,6 +297,7 @@ type RBACRepository interface {
 	GetRoleByID(ctx context.Context, academyID, roleID uuid.UUID) (*Role, error)
 	ListRoles(ctx context.Context, academyID uuid.UUID) ([]*Role, error)
 	SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID) error
+	AddMemberRoleByCode(ctx context.Context, academyID, userID uuid.UUID, roleCode string) error
 	ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]MemberRoleSummary, error)
 	LoadUserAuth(ctx context.Context, academyID, userID uuid.UUID) (roles []string, permissions []string, err error)
 }

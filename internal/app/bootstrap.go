@@ -12,6 +12,8 @@ import (
 	academymem "github.com/etkan/server/internal/modules/academy/adapters/memory"
 	academypg "github.com/etkan/server/internal/modules/academy/adapters/postgres"
 	academydomain "github.com/etkan/server/internal/modules/academy/domain"
+	"github.com/etkan/server/internal/modules/identity"
+	identitypg "github.com/etkan/server/internal/modules/identity/adapters/postgres"
 	"github.com/etkan/server/internal/platform/clock"
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/etkan/server/internal/platform/events/internalbus"
@@ -20,6 +22,8 @@ import (
 	"github.com/etkan/server/internal/platform/http/routing"
 	"github.com/etkan/server/internal/platform/idgen"
 	"github.com/etkan/server/internal/platform/security/jwt"
+	"github.com/etkan/server/internal/platform/security/password"
+	"github.com/etkan/server/internal/platform/security/securetoken"
 	contractbus "github.com/etkan/server/internal/shared/contracts/bus"
 	contractclock "github.com/etkan/server/internal/shared/contracts/clock"
 	"github.com/etkan/server/internal/shared/contracts/email"
@@ -68,6 +72,7 @@ type Application struct {
 	Outbox       outbox.Store
 	Dispatcher   *outbox.Dispatcher
 	Academy      *academy.Module
+	Identity     *identity.Module
 	TokenManager security.TokenManager
 }
 
@@ -131,6 +136,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	// We construct the service first via NewModule with lazy IAMReader closure or two-step:
 	// pass a wrapper that delegates to academyMod.IAMReader().
 	lazyIAM := &lazyIAMReader{fn: func() *academy.Module { return academyMod }}
+	requireAuthMW := middleware.RequireAuth(tokenMgr, lazyIAM, translator, logger)
 	academyMod = academy.NewModule(
 		academyRepo,
 		rbacRepo,
@@ -138,14 +144,33 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		outboxStore,
 		clk,
 		baseDomain,
-		middleware.RequireAuth(tokenMgr, lazyIAM, translator, logger),
+		requireAuthMW,
 		middleware.RequirePermission("roles.manage", translator),
 	)
+
+	var identityMod *identity.Module
+	if ports.DB != nil {
+		identityMod = identity.NewModule(
+			identitypg.NewRepository(ports.DB),
+			txManager,
+			password.NewHasher(),
+			securetoken.New(),
+			tokenMgr,
+			academyMod,
+			clk,
+			academyMod.SubdomainMiddleware(),
+			requireAuthMW,
+			middleware.RequirePermission("students.invite", translator),
+		)
+	}
 
 	router := routing.NewRouter(logger, idgen.NewUUIDGenerator(logger), corsOrigins, translator)
 	routing.MountHealth(router, ports.DB)
 	v1 := routing.APIv1(router)
 	academyMod.MountRoutes(v1)
+	if identityMod != nil {
+		identityMod.MountRoutes(v1)
+	}
 
 	return &Application{
 		Router:       router,
@@ -153,6 +178,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 		Outbox:       outboxStore,
 		Dispatcher:   dispatcher,
 		Academy:      academyMod,
+		Identity:     identityMod,
 		TokenManager: tokenMgr,
 	}, nil
 }

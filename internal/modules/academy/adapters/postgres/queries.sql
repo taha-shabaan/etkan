@@ -68,7 +68,8 @@ WHERE org_id = $1 AND user_id = $2;
 
 -- name: InsertAcademyMemberRole :exec
 INSERT INTO academy_member_roles (org_id, user_id, role_id)
-VALUES ($1, $2, $3);
+VALUES ($1, $2, $3)
+ON CONFLICT (org_id, user_id, role_id) DO NOTHING;
 
 -- name: LoadUserAuthRows :many
 SELECT ar.code AS role_code, arp.permission_code
