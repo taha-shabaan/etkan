@@ -40,6 +40,12 @@ INSERT INTO organization_memberships (org_id, user_id, status)
 VALUES ($1, $2, 'active')
 ON CONFLICT (org_id, user_id) DO NOTHING;
 
+-- name: HasActiveMembership :one
+SELECT EXISTS (
+  SELECT 1 FROM organization_memberships
+  WHERE org_id = $1 AND user_id = $2 AND status = 'active'
+) AS active;
+
 -- name: LinkGuardianChild :exec
 INSERT INTO identity_guardian_children (org_id, guardian_user_id, child_user_id, relationship)
 VALUES ($1, $2, $3, $4)

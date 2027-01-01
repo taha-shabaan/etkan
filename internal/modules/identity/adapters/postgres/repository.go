@@ -158,6 +158,13 @@ func (r *Repository) EnsureMembership(ctx context.Context, academyID, userID uui
 	})
 }
 
+func (r *Repository) HasActiveMembership(ctx context.Context, academyID, userID uuid.UUID) (bool, error) {
+	return r.q.HasActiveMembership(ctx, sqlcgen.HasActiveMembershipParams{
+		OrgID:  academyID,
+		UserID: userID,
+	})
+}
+
 func (r *Repository) LinkGuardianChild(ctx context.Context, academyID, guardianID, childID uuid.UUID, relationship string) error {
 	if relationship == "" {
 		relationship = "parent"

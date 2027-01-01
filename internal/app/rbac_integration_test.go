@@ -225,3 +225,242 @@ func TestAcademyRBACBuiltInCustomRolesMultiRoleAndEnforcement(t *testing.T) {
 		t.Fatalf("expected 204 deleting custom role, got %d", delCustom.StatusCode)
 	}
 }
+
+func TestAcademyRBACSecurityAndPayloadEdgeCases(t *testing.T) {
+	testDB := testkit.OpenTestDB(t)
+	pool := &database.Pool{Pool: testDB.Pool}
+	application, srv, _ := newTestApp(t, pool)
+	client := srv.Client()
+
+	registerAc := func(name, slug string) uuid.UUID {
+		resp, err := client.Post(srv.URL+"/api/v1/academies", "application/json", strings.NewReader(`{"name":"`+name+`","slug":"`+slug+`"}`))
+		if err != nil {
+			t.Fatalf("POST /academies %s: %v", slug, err)
+		}
+		var ac academycontracts.AcademyView
+		_ = json.NewDecoder(resp.Body).Decode(&ac)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201, got %d", resp.StatusCode)
+		}
+		return uuid.MustParse(ac.ID)
+	}
+
+	attackerAcID := registerAc("Attacker Academy", "attacker-ac")
+	victimAcID := registerAc("Victim Academy", "victim-ac")
+
+	attackerID := uuid.New()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1, 'attacker@etkan.com', 'hash', 'Att', 'Ack', 'active')`,
+		attackerID,
+	); err != nil {
+		t.Fatalf("seed attacker: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1, $2, 'active')`,
+		attackerAcID, attackerID,
+	); err != nil {
+		t.Fatalf("seed attacker membership: %v", err)
+	}
+	if err := application.Academy.AssignRoleByCode(t.Context(), attackerAcID, attackerID, "owner"); err != nil {
+		t.Fatalf("assign attacker owner role: %v", err)
+	}
+
+	attackerToken, err := application.TokenManager.IssueAccessToken(security.AccessTokenParams{
+		UserID:   attackerID,
+		TenantID: attackerAcID,
+		UserType: "tenant_user",
+	})
+	if err != nil {
+		t.Fatalf("issue attacker token: %v", err)
+	}
+
+	doReq := func(host, method, path, authHeader, body string) *http.Response {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Host = host
+		if authHeader != "" {
+			req.Header.Set("Authorization", authHeader)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	// 1. CRITICAL SECURITY EDGE CASE: Attacker Owner JWT from attacker-ac MUST be rejected (403) on victim-ac subdomain!
+	spoofList := doReq("victim-ac.etkan.com", http.MethodGet, "/api/v1/academy/rbac/roles", "Bearer "+attackerToken, "")
+	spoofList.Body.Close()
+	if spoofList.StatusCode != http.StatusForbidden {
+		t.Fatalf("CROSS-TENANT BREACH: expected 403 when using attacker-ac JWT on victim-ac, got %d", spoofList.StatusCode)
+	}
+
+	spoofCreate := doReq("victim-ac.etkan.com", http.MethodPost, "/api/v1/academy/rbac/roles", "Bearer "+attackerToken, `{"name":"Backdoor","permissions":["roles.manage"]}`)
+	spoofCreate.Body.Close()
+	if spoofCreate.StatusCode != http.StatusForbidden {
+		t.Fatalf("CROSS-TENANT BREACH on write: expected 403, got %d", spoofCreate.StatusCode)
+	}
+
+	// 2. Auth header edge cases -> 401 Unauthorized
+	for _, hdr := range []string{"Basic dXNlcjpwYXNz", "Bearer", "Bearer    ", "Bearer not.a.jwt"} {
+		resp := doReq("attacker-ac.etkan.com", http.MethodGet, "/api/v1/academy/rbac/roles", hdr, "")
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("header %q: expected 401, got %d", hdr, resp.StatusCode)
+		}
+	}
+
+	// 3. RBAC validation & FK boundary edge cases on attacker's own Academy
+	authHdr := "Bearer " + attackerToken
+
+	// Unknown permission code -> 400
+	badPerm := doReq("attacker-ac.etkan.com", http.MethodPost, "/api/v1/academy/rbac/roles", authHdr, `{"name":"Bad","permissions":["unknown.perm"]}`)
+	badPerm.Body.Close()
+	if badPerm.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown permission, got %d", badPerm.StatusCode)
+	}
+
+	// Blank role name -> 400
+	blankName := doReq("attacker-ac.etkan.com", http.MethodPost, "/api/v1/academy/rbac/roles", authHdr, `{"name":"   ","permissions":["library.read"]}`)
+	blankName.Body.Close()
+	if blankName.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for blank role name, got %d", blankName.StatusCode)
+	}
+
+	// Invalid UUID in path -> 400; non-existent UUID -> 404
+	badUUID := doReq("attacker-ac.etkan.com", http.MethodDelete, "/api/v1/academy/rbac/roles/not-a-uuid", authHdr, "")
+	badUUID.Body.Close()
+	if badUUID.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed role UUID, got %d", badUUID.StatusCode)
+	}
+
+	missingRole := doReq("attacker-ac.etkan.com", http.MethodDelete, "/api/v1/academy/rbac/roles/"+uuid.New().String(), authHdr, "")
+	missingRole.Body.Close()
+	if missingRole.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown role UUID, got %d", missingRole.StatusCode)
+	}
+
+	// Empty role_ids slice -> 400
+	emptyRoles := doReq("attacker-ac.etkan.com", http.MethodPut, "/api/v1/academy/rbac/members/"+attackerID.String()+"/roles", authHdr, `{"role_ids":[]}`)
+	emptyRoles.Body.Close()
+	if emptyRoles.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty role_ids, got %d", emptyRoles.StatusCode)
+	}
+
+	// Seed a real Victim Owner and fetch both Academies' role IDs strictly via public HTTP GET /rbac/roles (no raw SELECT).
+	victimOwnerID := uuid.New()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1, 'victim-owner@etkan.com', 'hash', 'Vic', 'Tim', 'active')`,
+		victimOwnerID,
+	); err != nil {
+		t.Fatalf("seed victim owner: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1, $2, 'active')`,
+		victimAcID, victimOwnerID,
+	); err != nil {
+		t.Fatalf("seed victim owner membership: %v", err)
+	}
+	if err := application.Academy.AssignRoleByCode(t.Context(), victimAcID, victimOwnerID, "owner"); err != nil {
+		t.Fatalf("assign victim owner role: %v", err)
+	}
+	victimOwnerToken, err := application.TokenManager.IssueAccessToken(security.AccessTokenParams{
+		UserID:   victimOwnerID,
+		TenantID: victimAcID,
+		UserType: "tenant_user",
+	})
+	if err != nil {
+		t.Fatalf("issue victim owner token: %v", err)
+	}
+
+	fetchRoleID := func(host, tok, code string) string {
+		resp := doReq(host, http.MethodGet, "/api/v1/academy/rbac/roles", "Bearer "+tok, "")
+		var out struct {
+			Roles []academyapp.RoleView `json:"roles"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		for _, r := range out.Roles {
+			if r.Code == code {
+				return r.ID
+			}
+		}
+		t.Fatalf("role %s not found on %s", code, host)
+		return ""
+	}
+	victimTeacherRoleID := fetchRoleID("victim-ac.etkan.com", victimOwnerToken, "teacher")
+	attackerTeacherRoleID := fetchRoleID("attacker-ac.etkan.com", attackerToken, "teacher")
+	attackerOwnerRoleID := fetchRoleID("attacker-ac.etkan.com", attackerToken, "owner")
+
+	// Last-Owner lockout guard: sole Academy Owner cannot strip "owner" from themselves -> 403!
+	stripSelfOwner := doReq("attacker-ac.etkan.com", http.MethodPut, "/api/v1/academy/rbac/members/"+attackerID.String()+"/roles", authHdr, `{"role_ids":["`+attackerTeacherRoleID+`"]}`)
+	stripSelfOwner.Body.Close()
+	if stripSelfOwner.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when sole Academy Owner tries to strip own owner role, got %d", stripSelfOwner.StatusCode)
+	}
+
+	// Non-Owner escalation guard: a Custom Role with roles.manage (not owner) cannot self-grant "owner" -> 403!
+	roleAdminCreate := doReq("attacker-ac.etkan.com", http.MethodPost, "/api/v1/academy/rbac/roles", authHdr, `{"name":"Role Admin","permissions":["roles.manage"]}`)
+	var roleAdmin academyapp.RoleView
+	_ = json.NewDecoder(roleAdminCreate.Body).Decode(&roleAdmin)
+	roleAdminCreate.Body.Close()
+
+	delegateID := uuid.New()
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO users (id, email, password_hash, first_name, last_name, status) VALUES ($1, 'delegate@etkan.com', 'hash', 'Del', 'Egate', 'active')`,
+		delegateID,
+	); err != nil {
+		t.Fatalf("seed delegate: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		`INSERT INTO organization_memberships (org_id, user_id, status) VALUES ($1, $2, 'active')`,
+		attackerAcID, delegateID,
+	); err != nil {
+		t.Fatalf("seed delegate membership: %v", err)
+	}
+	assignDel := doReq("attacker-ac.etkan.com", http.MethodPut, "/api/v1/academy/rbac/members/"+delegateID.String()+"/roles", authHdr, `{"role_ids":["`+roleAdmin.ID+`"]}`)
+	assignDel.Body.Close()
+
+	delegateTok, _ := application.TokenManager.IssueAccessToken(security.AccessTokenParams{
+		UserID:   delegateID,
+		TenantID: attackerAcID,
+		UserType: "tenant_user",
+	})
+	selfGrantOwner := doReq("attacker-ac.etkan.com", http.MethodPut, "/api/v1/academy/rbac/members/"+delegateID.String()+"/roles", "Bearer "+delegateTok, `{"role_ids":["`+roleAdmin.ID+`","`+attackerOwnerRoleID+`"]}`)
+	selfGrantOwner.Body.Close()
+	if selfGrantOwner.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-Owner with roles.manage tries to self-grant owner, got %d", selfGrantOwner.StatusCode)
+	}
+
+	// Assigning a role to a user who is NOT a member of the Academy -> 404 (ErrMemberNotFound)
+	nonMemberResp := doReq("attacker-ac.etkan.com", http.MethodPut, "/api/v1/academy/rbac/members/"+uuid.New().String()+"/roles", authHdr, `{"role_ids":["`+attackerTeacherRoleID+`"]}`)
+	nonMemberResp.Body.Close()
+	if nonMemberResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 assigning role to non-member user, got %d", nonMemberResp.StatusCode)
+	}
+
+	// Assigning a role ID belonging to ANOTHER Academy -> 404 (blocked by RLS/FK)
+	foreignRoleResp := doReq("attacker-ac.etkan.com", http.MethodPut, "/api/v1/academy/rbac/members/"+delegateID.String()+"/roles", authHdr, `{"role_ids":["`+victimTeacherRoleID+`"]}`)
+	foreignRoleResp.Body.Close()
+	if foreignRoleResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 assigning foreign Academy role ID, got %d", foreignRoleResp.StatusCode)
+	}
+
+	// Deactivating membership (`status = 'disabled'`) revokes ALL authenticated routes immediately -> 403!
+	if _, err := pool.Exec(t.Context(), `UPDATE organization_memberships SET status = 'disabled' WHERE org_id = $1 AND user_id = $2`, attackerAcID, attackerID); err != nil {
+		t.Fatalf("disable membership: %v", err)
+	}
+	disabledMemberResp := doReq("attacker-ac.etkan.com", http.MethodGet, "/api/v1/academy/rbac/roles", authHdr, "")
+	disabledMemberResp.Body.Close()
+	if disabledMemberResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected immediate 403 for disabled Academy membership, got %d", disabledMemberResp.StatusCode)
+	}
+	disabledSettingsResp := doReq("attacker-ac.etkan.com", http.MethodPatch, "/api/v1/academy/identity/account/settings", authHdr, `{"first_name":"No","last_name":"Access"}`)
+	disabledSettingsResp.Body.Close()
+	if disabledSettingsResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected immediate 403 on RequireAuth-only route for disabled membership, got %d", disabledSettingsResp.StatusCode)
+	}
+}

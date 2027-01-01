@@ -3,10 +3,12 @@ package http
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/etkan/server/internal/modules/academy/app"
 	"github.com/etkan/server/internal/modules/academy/contracts"
 	"github.com/etkan/server/internal/modules/academy/domain"
+	"github.com/etkan/server/internal/shared/contracts/auth"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -176,7 +178,12 @@ func (h *Handler) setMemberRoles(c *gin.Context) {
 		roleIDs = append(roleIDs, id)
 	}
 
-	if err := h.svc.SetMemberRoles(c.Request.Context(), academyID, userID, roleIDs); err != nil {
+	callerIsOwner := false
+	if ac, ok := auth.Get(c.Request.Context()); ok {
+		callerIsOwner = slices.Contains(ac.GetRoles(), domain.RoleCodeOwner)
+	}
+
+	if err := h.svc.SetMemberRoles(c.Request.Context(), academyID, userID, roleIDs, callerIsOwner); err != nil {
 		handleRBACError(c, err)
 		return
 	}
@@ -190,7 +197,9 @@ func handleRBACError(c *gin.Context, err error) {
 		errors.Is(err, domain.ErrEmptyMemberRoles):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrBuiltInRoleProtected),
-		errors.Is(err, domain.ErrOwnerRoleLocked):
+		errors.Is(err, domain.ErrOwnerRoleLocked),
+		errors.Is(err, domain.ErrOwnerGrantForbidden),
+		errors.Is(err, domain.ErrLastOwnerProtected):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrRoleNotFound),
 		errors.Is(err, domain.ErrMemberNotFound):

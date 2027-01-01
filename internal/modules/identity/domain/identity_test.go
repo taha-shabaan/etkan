@@ -79,3 +79,43 @@ func TestChildProfileUsernameAndPINValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeEmailAndUsernameBoundaryEdgeCases(t *testing.T) {
+	invalidEmails := []string{
+		"",
+		"   ",
+		"plainaddress",
+		"@example.com",
+		"user@",
+		"a@@example.com",
+		"user @example.com",
+		"user@localhost",
+		"user@.example.com",
+		"user@example.",
+	}
+	for _, raw := range invalidEmails {
+		if _, err := domain.NormalizeEmail(raw); !errors.Is(err, domain.ErrInvalidEmail) {
+			t.Fatalf("invalid email %q: expected ErrInvalidEmail, got %v", raw, err)
+		}
+	}
+
+	gotEmail, err := domain.NormalizeEmail("  Parent.One+Tag@Example.COM ")
+	if err != nil || gotEmail != "parent.one+tag@example.com" {
+		t.Fatalf("expected normalized email, got %q err=%v", gotEmail, err)
+	}
+
+	// Username boundaries: 3 chars min, 32 chars max, must start with alphanumeric (not _ or -)
+	if _, err := domain.NormalizeChildUsername("_ali"); !errors.Is(err, domain.ErrInvalidChildUsername) {
+		t.Fatalf("leading underscore should fail: %v", err)
+	}
+	if _, err := domain.NormalizeChildUsername("-ali"); !errors.Is(err, domain.ErrInvalidChildUsername) {
+		t.Fatalf("leading hyphen should fail: %v", err)
+	}
+	max32 := "a1234567890123456789012345678901"
+	if got, err := domain.NormalizeChildUsername(max32); err != nil || got != max32 {
+		t.Fatalf("32-char username should pass, got %q err=%v", got, err)
+	}
+	if _, err := domain.NormalizeChildUsername(max32 + "x"); !errors.Is(err, domain.ErrInvalidChildUsername) {
+		t.Fatalf("33-char username should fail, got %v", err)
+	}
+}

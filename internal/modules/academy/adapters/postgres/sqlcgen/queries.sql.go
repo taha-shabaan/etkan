@@ -396,6 +396,8 @@ func (q *Queries) ListAcademyRoles(ctx context.Context, orgID uuid.UUID) ([]Acad
 const loadUserAuthRows = `-- name: LoadUserAuthRows :many
 SELECT ar.code AS role_code, arp.permission_code
 FROM academy_member_roles amr
+JOIN organization_memberships om ON om.org_id = amr.org_id AND om.user_id = amr.user_id AND om.status = 'active'
+JOIN users u ON u.id = amr.user_id AND u.status = 'active'
 JOIN academy_roles ar ON ar.id = amr.role_id AND ar.org_id = amr.org_id
 LEFT JOIN academy_role_permissions arp ON arp.role_id = ar.id AND arp.org_id = ar.org_id
 WHERE amr.org_id = $1 AND amr.user_id = $2

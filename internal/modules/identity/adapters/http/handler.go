@@ -31,18 +31,16 @@ type UseCases interface {
 
 // Handler exposes Academy-scoped invitations, multi-Academy join, Guardians, and Child Profiles endpoints.
 type Handler struct {
-	svc             UseCases
-	subdomainMW     gin.HandlerFunc
-	requireAuthMW   gin.HandlerFunc
-	requireInviteMW gin.HandlerFunc
+	svc           UseCases
+	subdomainMW   gin.HandlerFunc
+	requireAuthMW gin.HandlerFunc
 }
 
-func NewHandler(svc UseCases, subdomainMW, requireAuthMW, requireInviteMW gin.HandlerFunc) *Handler {
+func NewHandler(svc UseCases, subdomainMW, requireAuthMW gin.HandlerFunc) *Handler {
 	return &Handler{
-		svc:             svc,
-		subdomainMW:     subdomainMW,
-		requireAuthMW:   requireAuthMW,
-		requireInviteMW: requireInviteMW,
+		svc:           svc,
+		subdomainMW:   subdomainMW,
+		requireAuthMW: requireAuthMW,
 	}
 }
 
@@ -63,12 +61,7 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 		authed.Use(h.requireAuthMW)
 	}
 
-	if h.requireInviteMW != nil {
-		authed.POST("/invitations", h.requireInviteMW, h.createInvitation)
-	} else {
-		authed.POST("/invitations", h.createInvitation)
-	}
-
+	authed.POST("/invitations", h.createInvitation)
 	authed.POST("/children", h.createChildProfile)
 	authed.GET("/guardian/children", h.listGuardianChildren)
 	authed.POST("/guardian/switch-child/:childId", h.switchToChild)
@@ -368,6 +361,7 @@ func handleIdentityError(c *gin.Context, err error) {
 	case errors.Is(err, domain.ErrInvalidCredentials):
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 	case errors.Is(err, domain.ErrChildSettingsForbidden),
+		errors.Is(err, domain.ErrAccountDisabled),
 		errors.Is(err, domain.ErrGuardianNotLinked),
 		errors.Is(err, domain.ErrInvitationAcademyMismatch):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})

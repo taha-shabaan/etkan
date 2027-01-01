@@ -26,12 +26,12 @@ func NewModule(
 	tokenMgr security.TokenManager,
 	roleAssigner app.RoleAssigner,
 	clk clock.Clock,
-	subdomainMW, requireAuthMW, requireInviteMW gin.HandlerFunc,
+	subdomainMW, requireAuthMW gin.HandlerFunc,
 ) *Module {
 	svc := app.NewService(repo, txManager, passwordHash, tokenHash, tokenMgr, roleAssigner, clk)
 	return &Module{
 		service: svc,
-		handler: identityhttp.NewHandler(svc, subdomainMW, requireAuthMW, requireInviteMW),
+		handler: identityhttp.NewHandler(svc, subdomainMW, requireAuthMW),
 	}
 }
 

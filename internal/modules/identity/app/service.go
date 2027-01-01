@@ -173,7 +173,7 @@ func (s *Service) JoinByInvitation(ctx context.Context, input JoinByInvitationIn
 				PasswordHash: &pwHash,
 				FirstName:    firstName,
 				LastName:     lastName,
-				Status:       "active",
+				Status:       domain.UserStatusActive,
 				IsChild:      false,
 				CreatedAt:    now.UTC(),
 				UpdatedAt:    now.UTC(),
@@ -184,6 +184,9 @@ func (s *Service) JoinByInvitation(ctx context.Context, input JoinByInvitationIn
 			joinedUser = newUser
 		} else {
 			// Existing email identity joins another Academy (multi-Academy membership!).
+			if !existing.IsActive() {
+				return domain.ErrAccountDisabled
+			}
 			if existing.PasswordHash == nil || s.passwordHash.Verify(input.Password, *existing.PasswordHash) != nil {
 				return domain.ErrInvalidCredentials
 			}
@@ -254,7 +257,7 @@ func (s *Service) CreateChildProfile(ctx context.Context, input CreateChildProfi
 		ID:                uuid.Must(uuid.NewV7()),
 		FirstName:         firstName,
 		LastName:          lastName,
-		Status:            "active",
+		Status:            domain.UserStatusActive,
 		IsChild:           true,
 		ChildAcademyID:    &childAcademyID,
 		Username:          &username,
@@ -271,6 +274,16 @@ func (s *Service) CreateChildProfile(ctx context.Context, input CreateChildProfi
 		}
 		if guardian.IsChild {
 			return domain.ErrChildSettingsForbidden
+		}
+		if !guardian.IsActive() {
+			return domain.ErrAccountDisabled
+		}
+		isMember, err := s.repo.HasActiveMembership(txCtx, input.AcademyID, input.GuardianID)
+		if err != nil {
+			return err
+		}
+		if !isMember {
+			return domain.ErrGuardianNotLinked
 		}
 		if err := s.repo.CreateChildProfile(txCtx, child); err != nil {
 			return err
@@ -302,6 +315,10 @@ func (s *Service) SignInChildWithPIN(ctx context.Context, academyID uuid.UUID, r
 		return err
 	}); err != nil {
 		return AuthResult{}, domain.ErrInvalidCredentials
+	}
+	// Check active status BEFORE comparing PIN hash so disabled accounts never act as a PIN oracle.
+	if !child.IsActive() {
+		return AuthResult{}, domain.ErrAccountDisabled
 	}
 	if child.PINHash == nil || bcrypt.CompareHashAndPassword([]byte(*child.PINHash), []byte(strings.TrimSpace(rawPIN))) != nil {
 		return AuthResult{}, domain.ErrInvalidCredentials
@@ -349,7 +366,13 @@ func (s *Service) SwitchToChildProfile(ctx context.Context, academyID, guardianI
 			return domain.ErrGuardianNotLinked
 		}
 		child, err = s.repo.GetUserByID(txCtx, childID)
-		return err
+		if err != nil {
+			return err
+		}
+		if !child.IsActive() {
+			return domain.ErrAccountDisabled
+		}
+		return nil
 	}); err != nil {
 		return AuthResult{}, err
 	}

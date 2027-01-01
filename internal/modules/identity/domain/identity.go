@@ -14,6 +14,7 @@ import (
 const (
 	UserTypeTenantUser   = "tenant_user"
 	UserTypeChildProfile = "child_profile"
+	UserStatusActive     = "active"
 )
 
 var (
@@ -30,12 +31,14 @@ var (
 	ErrInvalidChildPIN           = errors.New("child PIN must be 4 to 6 numeric digits")
 	ErrChildUsernameTaken        = errors.New("child username is already taken in this academy")
 	ErrInvalidCredentials        = errors.New("invalid credentials")
+	ErrAccountDisabled           = errors.New("account is disabled")
 	ErrUserNotFound              = errors.New("user not found")
 	ErrGuardianNotLinked         = errors.New("guardian is not linked to this child profile")
 	ErrChildSettingsForbidden    = errors.New("child profiles cannot alter account settings or billing")
 
 	childUsernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{2,31}$`)
 	childPINPattern      = regexp.MustCompile(`^[0-9]{4,6}$`)
+	emailPattern         = regexp.MustCompile(`^[^\s@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$`)
 )
 
 // NormalizeChildUsername validates and normalizes an Academy-scoped Child Profile username.
@@ -58,7 +61,7 @@ func ValidateChildPIN(raw string) error {
 // NormalizeEmail validates basic email format and lowercases it.
 func NormalizeEmail(raw string) (string, error) {
 	e := strings.ToLower(strings.TrimSpace(raw))
-	if e == "" || !strings.Contains(e, "@") || strings.HasPrefix(e, "@") || strings.HasSuffix(e, "@") {
+	if !emailPattern.MatchString(e) {
 		return "", ErrInvalidEmail
 	}
 	return e, nil
@@ -79,6 +82,11 @@ type User struct {
 	PrimaryGuardianID *uuid.UUID
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+}
+
+// IsActive reports whether the user identity is permitted to authenticate.
+func (u *User) IsActive() bool {
+	return u != nil && u.Status == UserStatusActive
 }
 
 // Invitation is an Academy-scoped BYOS invite link/code allowing a user to join with a specific Role.
@@ -176,6 +184,7 @@ type Repository interface {
 	CreateChildProfile(ctx context.Context, u *User) error
 	GetChildByUsername(ctx context.Context, academyID uuid.UUID, username string) (*User, error)
 	EnsureMembership(ctx context.Context, academyID, userID uuid.UUID) error
+	HasActiveMembership(ctx context.Context, academyID, userID uuid.UUID) (bool, error)
 	LinkGuardianChild(ctx context.Context, academyID, guardianID, childID uuid.UUID, relationship string) error
 	IsGuardianOf(ctx context.Context, academyID, guardianID, childID uuid.UUID) (bool, error)
 	ListGuardianChildren(ctx context.Context, academyID, guardianID uuid.UUID) ([]*User, error)

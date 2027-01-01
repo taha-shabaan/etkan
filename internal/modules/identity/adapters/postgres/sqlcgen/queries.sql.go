@@ -212,6 +212,25 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (GetUserByIDRow
 	return i, err
 }
 
+const hasActiveMembership = `-- name: HasActiveMembership :one
+SELECT EXISTS (
+  SELECT 1 FROM organization_memberships
+  WHERE org_id = $1 AND user_id = $2 AND status = 'active'
+) AS active
+`
+
+type HasActiveMembershipParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) HasActiveMembership(ctx context.Context, arg HasActiveMembershipParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasActiveMembership, arg.OrgID, arg.UserID)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
 const incrementInvitationUse = `-- name: IncrementInvitationUse :execrows
 UPDATE identity_invitations
 SET used_count = used_count + 1

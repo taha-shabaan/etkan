@@ -160,7 +160,6 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			clk,
 			academyMod.SubdomainMiddleware(),
 			requireAuthMW,
-			middleware.RequirePermission("students.invite", translator),
 		)
 	}
 

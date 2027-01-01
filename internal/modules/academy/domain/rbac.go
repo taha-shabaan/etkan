@@ -27,6 +27,8 @@ var (
 	ErrInvalidPermission    = errors.New("unknown permission code")
 	ErrBuiltInRoleProtected = errors.New("built-in academy role cannot be deleted")
 	ErrOwnerRoleLocked      = errors.New("academy owner role permissions cannot be modified")
+	ErrLastOwnerProtected   = errors.New("academy must retain at least one active owner")
+	ErrOwnerGrantForbidden  = errors.New("only an academy owner can grant or revoke the owner role")
 	ErrEmptyMemberRoles     = errors.New("member must have at least one role")
 )
 

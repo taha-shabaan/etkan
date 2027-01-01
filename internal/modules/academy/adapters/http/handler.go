@@ -31,7 +31,7 @@ type UseCases interface {
 	CreateCustomRole(ctx context.Context, academyID uuid.UUID, input app.CreateRoleInput) (app.RoleView, error)
 	UpdateRole(ctx context.Context, academyID, roleID uuid.UUID, input app.UpdateRoleInput) (app.RoleView, error)
 	DeleteCustomRole(ctx context.Context, academyID, roleID uuid.UUID) error
-	SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID) error
+	SetMemberRoles(ctx context.Context, academyID, userID uuid.UUID, roleIDs []uuid.UUID, callerIsOwner bool) error
 	ListMembersWithRoles(ctx context.Context, academyID uuid.UUID) ([]app.MemberRoleView, error)
 }
 
