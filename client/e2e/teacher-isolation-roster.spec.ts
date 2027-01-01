@@ -1,40 +1,83 @@
 import { expect, test } from "@playwright/test";
 
+const ACADEMY_ID = "01950000-0000-7000-8000-000000000001";
+const OWNER_ID = "01950000-0000-7000-8000-000000000010";
+const TEACHER_ID = "01950000-0000-7000-8000-000000000020";
+
 test.describe("Teacher Isolation, Roster Oversight & Reassignment UI (Ticket 04)", () => {
-  test("renders Academy Teacher roster in Arabic RTL and toggles strict isolation vs oversight by Role", async ({
+  test("renders Academy Teacher roster in Arabic RTL and reflects strict isolation vs oversight by Role", async ({
     page,
   }) => {
-    await page.goto("/dashboard?section=teachers");
+    let mode: "owner" | "teacher" = "owner";
 
-    await expect(
-      page.getByRole("heading", { name: "المدرسين وفريق الأكاديمية" })
-    ).toBeVisible();
-    await expect(
-      page.getByText("لكل مدرس طلابه وحلقاته المعزولة، مع ربط حسابه الخاص بـ Zoom أو Google Meet")
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "إضافة مدرس" })
-    ).toBeVisible();
+    await page.route("**/api/v1/academy/identity/me**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          user: {
+            id: mode === "owner" ? OWNER_ID : TEACHER_ID,
+            email: mode === "owner" ? "owner@alnoor.etkan.com" : "teacher@alnoor.etkan.com",
+            first_name: mode === "owner" ? "أحمد" : "سلمى",
+            last_name: mode === "owner" ? "المالك" : "عادل",
+            is_child: false,
+            status: "active",
+          },
+          user_type: "tenant_user",
+          roles: [mode],
+          permissions:
+            mode === "owner"
+              ? ["teachers.manage", "groups.manage", "groups.view_all", "students.invite", "roles.manage"]
+              : ["groups.view_own", "sessions.conduct", "logs.recitation"],
+          academy: {
+            id: ACADEMY_ID,
+            name: "أكاديمية النور",
+            slug: "alnoor",
+            subdomain: "alnoor.etkan.com",
+            plan: "starter",
+            status: "active",
+            default_locale: "ar",
+            direction: "rtl",
+          },
+        }),
+      });
+    });
 
-    // Navigate to Teacher Portal and verify default Teacher strict isolation
-    await page.goto("/teachers");
-    await expect(
-      page.getByText("حلقاتك وطلبتك فقط (عزل كامل بين المدرسين)")
-    ).toBeVisible();
+    await page.route("**/api/v1/academy/teachers**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          teachers: [
+            { user_id: TEACHER_ID, first_name: "سلمى", last_name: "عادل", email: "teacher@alnoor.etkan.com", status: "active", active_class_group_count: 2 },
+          ],
+        }),
+      });
+    });
+    await page.route("**/api/v1/academy/class-groups**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ class_groups: [] }) });
+    });
+    await page.route("**/api/v1/academy/students**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ students: [] }) });
+    });
+    await page.route("**/api/v1/academy/teaching/sessions**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [] }) });
+    });
+    await page.route("**/api/v1/academy/teaching/integrations/meetings**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ connections: [] }) });
+    });
 
-    const memberSwitcher = page.getByTitle("بدّل العضو لتجربة صلاحيات الأدوار");
-    await expect(memberSwitcher).toBeVisible();
+    await page.goto("http://alnoor.localhost:3100/dashboard?section=teachers");
+    await expect(page.getByRole("heading", { name: "المعلمون وفريق الأكاديمية" })).toBeVisible();
+    await expect(page.getByTestId("invite-member-btn")).toBeVisible();
 
-    // Switch to Academy Owner + Teacher (holds groups.view_all) -> isolation expands
-    await memberSwitcher.selectOption("mem_ahmad");
-    await expect(
-      page.getByText("كل حلقات الأكاديمية (بفضل دور إضافي)")
-    ).toBeVisible();
+    // Owner visiting /teachers sees Academy-wide scope
+    await page.goto("http://alnoor.localhost:3100/teachers");
+    await expect(page.getByTestId("teacher-scope-bar")).toContainText("كل حلقات الأكاديمية");
 
-    // Switch back to plain Teacher -> strict teacher-to-teacher isolation restored
-    await memberSwitcher.selectOption("mem_salma");
-    await expect(
-      page.getByText("حلقاتك وطلبتك فقط (عزل كامل بين المدرسين)")
-    ).toBeVisible();
+    // Plain Teacher visiting /teachers sees strict teacher-to-teacher isolation
+    mode = "teacher";
+    await page.goto("http://alnoor.localhost:3100/teachers");
+    await expect(page.getByTestId("teacher-scope-bar")).toContainText("حلقاتك وطلبتك فقط");
   });
 });

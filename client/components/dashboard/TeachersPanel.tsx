@@ -9,9 +9,10 @@ import {
   type DeactivateTeacherResult,
 } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
-import { IconPlus } from "./icons";
+import { IconPlus } from "@/components/ui/icons";
+import { EmptyState, ErrorAlert, LoadingSkeleton } from "@/components/ui/StateBlocks";
 
-export function LiveTeachersPanel({
+export function TeachersPanel({
   slug,
   canManageTeachers,
   canManageGroups,
@@ -26,7 +27,9 @@ export function LiveTeachersPanel({
 
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [showInvite, setShowInvite] = useState(false);
-  const [inviteRole, setInviteRole] = useState<"teacher" | "student" | "guardian">("teacher");
+  const [inviteRole, setInviteRole] = useState<"teacher" | "student" | "guardian">(
+    canManageTeachers ? "teacher" : "guardian"
+  );
   const [inviteEmail, setInviteEmail] = useState("");
   const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
 
@@ -44,7 +47,7 @@ export function LiveTeachersPanel({
   const teachersQuery = useQuery({
     queryKey: queryKeys.teachers(slug),
     queryFn: () => api.listTeachers(slug),
-    enabled: canManageTeachers,
+    enabled: canManageTeachers || canManageGroups,
   });
 
   const groupsQuery = useQuery({
@@ -127,15 +130,15 @@ export function LiveTeachersPanel({
         kind: "ok",
         text:
           res.active_class_groups.length > 0
-            ? `تم إيقاف المدرس مع حفظ سجله التاريخي. توجد ${res.active_class_groups.length} حلقة تحتاج إعادة تعيين.`
-            : "تم إيقاف المدرس مع حفظ سجله التاريخي.",
+            ? `تم إيقاف المعلم مع حفظ سجله التاريخي. توجد ${res.active_class_groups.length} حلقة تحتاج إعادة تعيين.`
+            : "تم إيقاف المعلم مع حفظ سجله التاريخي.",
       });
       invalidateRoster();
     },
     onError: (err) => {
       setNotice({
         kind: "err",
-        text: err instanceof ApiError ? err.message : "تعذّر إيقاف المدرس.",
+        text: err instanceof ApiError ? err.message : "تعذّر إيقاف المعلم.",
       });
     },
   });
@@ -190,11 +193,11 @@ export function LiveTeachersPanel({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight text-neutral-900">
-            المدرسين وفريق الأكاديمية
+          <h2 className="text-lg font-semibold tracking-tight text-neutral-950">
+            المعلمون وفريق الأكاديمية
           </h2>
-          <p className="mt-0.5 text-sm text-neutral-500">
-            بيانات حيّة من الخادم — عزل كامل بين المدرسين، دعوات مخصّصة، وإعادة تعيين تحفظ السجل التاريخي
+          <p className="mt-0.5 text-xs text-neutral-500">
+            عزل كامل بين المعلمين، دعوات مخصّصة، وإعادة تعيين تحفظ السجل التاريخي
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -215,10 +218,11 @@ export function LiveTeachersPanel({
           {(canManageTeachers || canInviteStudents) && (
             <button
               type="button"
+              data-testid="invite-member-btn"
               onClick={() => setShowInvite((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-neutral-800 cursor-pointer"
             >
-              <IconPlus /> إنشاء رابط دعوة
+              <IconPlus /> دعوة معلم أو عضو
             </button>
           )}
         </div>
@@ -229,7 +233,7 @@ export function LiveTeachersPanel({
           className={`rounded-lg border px-4 py-2 text-xs ${
             notice.kind === "ok"
               ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
-              : "border-red-200 bg-red-50 text-red-800"
+              : "border-rose-200 bg-rose-50 text-rose-800"
           }`}
         >
           {notice.text}
@@ -244,9 +248,7 @@ export function LiveTeachersPanel({
           }}
           className="space-y-3 rounded-xl border border-neutral-200 bg-white p-5"
         >
-          <h3 className="text-sm font-semibold text-neutral-900">
-            إنشاء رابط دعوة للأكاديمية
-          </h3>
+          <h3 className="text-sm font-semibold text-neutral-900">إنشاء رابط دعوة للأكاديمية</h3>
           <div className="grid gap-3 sm:grid-cols-2">
             <select
               value={inviteRole}
@@ -255,7 +257,7 @@ export function LiveTeachersPanel({
               }
               className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600"
             >
-              {canManageTeachers && <option value="teacher">مدرس (Teacher)</option>}
+              {canManageTeachers && <option value="teacher">معلم (Teacher)</option>}
               {canInviteStudents && <option value="guardian">ولي أمر (Guardian)</option>}
               {canInviteStudents && <option value="student">طالب بالغ (Student)</option>}
             </select>
@@ -318,7 +320,7 @@ export function LiveTeachersPanel({
               onChange={(e) => setGroupTeacherId(e.target.value)}
               className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600"
             >
-              <option value="">اختر المدرس</option>
+              <option value="">اختر المعلم</option>
               {activeTeachers.map((t) => (
                 <option key={t.user_id} value={t.user_id}>
                   {t.first_name} {t.last_name}
@@ -344,20 +346,24 @@ export function LiveTeachersPanel({
         </form>
       )}
 
-      {/* Teachers Roster */}
       {canManageTeachers && (
         <div className="space-y-3">
-          {teachersQuery.isLoading && (
-            <div className="grid gap-3 md:grid-cols-3">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-32 animate-pulse rounded-xl bg-neutral-200/70" />
-              ))}
-            </div>
+          {teachersQuery.isLoading && <LoadingSkeleton rows={2} />}
+          {teachersQuery.isError && (
+            <ErrorAlert
+              message={
+                teachersQuery.error instanceof ApiError
+                  ? teachersQuery.error.message
+                  : "تعذّر تحميل قائمة المعلمين."
+              }
+              onRetry={() => teachersQuery.refetch()}
+            />
           )}
-          {!teachersQuery.isLoading && teachers.length === 0 && (
-            <div className="rounded-xl border border-dashed border-neutral-300 bg-white p-6 text-center text-xs text-neutral-500">
-              لا يوجد مدرسون بعد. أنشئ رابط دعوة لإضافة أول مدرس في الأكاديمية.
-            </div>
+          {!teachersQuery.isLoading && !teachersQuery.isError && teachers.length === 0 && (
+            <EmptyState
+              title="لا يوجد معلمون بعد"
+              description="أنشئ رابط دعوة لإضافة أول معلم في الأكاديمية وابدأ بتنظيم الحلقات."
+            />
           )}
           <div className="grid gap-3 md:grid-cols-3">
             {teachers.map((t) => (
@@ -367,8 +373,8 @@ export function LiveTeachersPanel({
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-neutral-900">
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-semibold text-neutral-900">
                         {t.first_name} {t.last_name}
                       </h3>
                       <p dir="ltr" className="truncate font-mono text-[11px] text-neutral-500">
@@ -394,9 +400,9 @@ export function LiveTeachersPanel({
                     type="button"
                     disabled={deactivateMutation.isPending}
                     onClick={() => deactivateMutation.mutate(t.user_id)}
-                    className="mt-4 w-full rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-50 cursor-pointer"
+                    className="mt-4 w-full rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-50 cursor-pointer"
                   >
-                    إيقاف المدرس (مع حفظ السجل)
+                    إيقاف المعلم (مع حفظ السجل)
                   </button>
                 )}
               </div>
@@ -407,9 +413,7 @@ export function LiveTeachersPanel({
 
       {deactivatedInfo && deactivatedInfo.active_class_groups.length > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
-          <p className="font-semibold">
-            حلقات نشطة تنتظر إعادة التعيين بعد إيقاف المدرس:
-          </p>
+          <p className="font-semibold">حلقات نشطة تنتظر إعادة التعيين بعد إيقاف المعلم:</p>
           <div className="mt-2 flex flex-wrap gap-2">
             {deactivatedInfo.active_class_groups.map((cg) => (
               <button
@@ -425,20 +429,30 @@ export function LiveTeachersPanel({
         </div>
       )}
 
-      {/* ClassGroups Table */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-neutral-900">
-            الحلقات ({groups.length}) · الطلبة المرئيون ({students.length})
-          </h3>
-        </div>
+        <h3 className="text-sm font-semibold text-neutral-900">
+          الحلقات ({groups.length}) · الطلبة المرئيون ({students.length})
+        </h3>
+        {groupsQuery.isError && (
+          <ErrorAlert
+            message={
+              groupsQuery.error instanceof ApiError
+                ? groupsQuery.error.message
+                : "تعذّر تحميل الحلقات."
+            }
+            onRetry={() => groupsQuery.refetch()}
+          />
+        )}
+        {groupsQuery.isLoading ? (
+          <LoadingSkeleton rows={3} />
+        ) : (
         <div className="overflow-x-auto rounded-xl border border-neutral-200/80 bg-white">
           <table className="w-full text-start text-xs">
             <thead className="border-b border-neutral-100 bg-neutral-50/70 text-neutral-500">
               <tr>
                 <th className="px-4 py-2.5 text-start font-medium">الحلقة</th>
                 <th className="px-4 py-2.5 text-start font-medium">المادة</th>
-                <th className="px-4 py-2.5 text-start font-medium">المدرس</th>
+                <th className="px-4 py-2.5 text-start font-medium">المعلم</th>
                 <th className="px-4 py-2.5 text-start font-medium">السعة</th>
                 <th className="px-4 py-2.5 text-end font-medium">إجراء</th>
               </tr>
@@ -458,9 +472,7 @@ export function LiveTeachersPanel({
                     <td className="px-4 py-2.5 text-neutral-700">
                       {canManageTeachers ? teacherNameById(cg.teacher_id) : "أنت"}
                     </td>
-                    <td className="tabular-nums px-4 py-2.5 text-neutral-600">
-                      {cg.max_students}
-                    </td>
+                    <td className="tabular-nums px-4 py-2.5 text-neutral-600">{cg.max_students}</td>
                     <td className="px-4 py-2.5 text-end">
                       {(canManageTeachers || canManageGroups) && (
                         <button
@@ -468,7 +480,7 @@ export function LiveTeachersPanel({
                           onClick={() => setReassignTarget(cg)}
                           className="text-emerald-700 hover:underline cursor-pointer"
                         >
-                          نقل لمدرس آخر
+                          نقل لمعلم آخر
                         </button>
                       )}
                     </td>
@@ -478,9 +490,9 @@ export function LiveTeachersPanel({
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
-      {/* Inline Reassignment Panel */}
       {reassignTarget && (
         <div className="space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
           <div className="flex items-center justify-between">
@@ -506,9 +518,9 @@ export function LiveTeachersPanel({
               required
               value={newTeacherId}
               onChange={(e) => setNewTeacherId(e.target.value)}
-              className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-600"
+              className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600"
             >
-              <option value="">اختر المدرس البديل</option>
+              <option value="">اختر المعلم البديل</option>
               {activeTeachers
                 .filter((t) => t.user_id !== reassignTarget.teacher_id)
                 .map((t) => (
@@ -519,10 +531,10 @@ export function LiveTeachersPanel({
             </select>
             <input
               type="text"
-              placeholder="السبب (مثال: مغادرة المدرس)"
+              placeholder="السبب (مثال: مغادرة المعلم)"
               value={reassignReason}
               onChange={(e) => setReassignReason(e.target.value)}
-              className="rounded-lg border border-neutral-200 px-3 py-2 text-xs outline-none focus:border-emerald-600"
+              className="rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-emerald-600"
             />
             <button
               type="submit"
@@ -535,9 +547,7 @@ export function LiveTeachersPanel({
 
           {(reassignmentsQuery.data?.reassignments ?? []).length > 0 && (
             <div className="border-t border-neutral-100 pt-3">
-              <p className="mb-2 text-xs font-medium text-neutral-700">
-                سجل عمليات النقل السابقة:
-              </p>
+              <p className="mb-2 text-xs font-medium text-neutral-700">سجل عمليات النقل السابقة:</p>
               <ul className="space-y-1.5 text-[11px] text-neutral-600">
                 {reassignmentsQuery.data!.reassignments.map((rec) => (
                   <li key={rec.id} className="flex flex-wrap justify-between gap-2">
@@ -546,7 +556,7 @@ export function LiveTeachersPanel({
                       {teacherNameById(rec.new_teacher_id)}
                       {rec.reason ? ` (${rec.reason})` : ""}
                     </span>
-                    <span dir="ltr" className="font-mono text-neutral-400">
+                    <span dir="ltr" className="font-mono text-neutral-500">
                       {new Date(rec.reassigned_at).toLocaleString("ar-EG")}
                     </span>
                   </li>

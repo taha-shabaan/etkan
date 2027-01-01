@@ -1,5 +1,14 @@
-import type { ReactNode } from "react";
+import type { Metadata } from "next";
 
-export default function DashboardLayout({ children }: { children: ReactNode }) {
-  return <>{children}</>;
+export const metadata: Metadata = {
+  title: "إتقان — لوحة إدارة الأكاديمية",
+  description: "إدارة الحلقات، المعلمين، الطلبة، الأدوار والصلاحيات، والمكتبة.",
+};
+
+export default function DashboardLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return children;
 }
