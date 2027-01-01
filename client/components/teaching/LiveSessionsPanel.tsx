@@ -95,7 +95,16 @@ function defaultSlotLocalInputs(): { start: string; end: string } {
 
 function describeTeachingError(err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.status === 502) {
+      return "تعذّر إنشاء رابط الاجتماع تلقائياً من المزوّد — يمكنك إدخال رابط يدوي للمتابعة.";
+    }
+    if (err.status === 503) {
+      return "مزوّد الاجتماعات غير مفعّل بعد على الخادم — أدخل رابط يدوي أو اختر يدوياً.";
+    }
     if (err.status === 409) {
+      if (err.message.includes("provider is not connected")) {
+        return "حساب البث المطلوب غير مربوط بعد — اربطه من الشريط الجانبي أو أدخل رابط يدوي.";
+      }
       if (err.message.includes("teacher")) {
         return "تعارض في جدول المدرس: توجد حصة أخرى في نفس الوقت (409 Conflict).";
       }
@@ -143,6 +152,7 @@ export function LiveSessionsPanel({
   const [startsAtInput, setStartsAtInput] = useState(defaults.start);
   const [endsAtInput, setEndsAtInput] = useState(defaults.end);
   const [meetingUrl, setMeetingUrl] = useState("");
+  const [meetingProvider, setMeetingProvider] = useState<"auto" | "zoom" | "google_meet" | "manual">("auto");
 
   const sessionsQuery = useQuery({
     queryKey: queryKeys.sessions(slug),
@@ -219,6 +229,7 @@ export function LiveSessionsPanel({
           starts_at: sISO,
           ends_at: eISO,
           meeting_url: meetingUrl.trim() || undefined,
+          meeting_provider: meetingUrl.trim() ? "manual" : meetingProvider,
         },
         slug
       );
@@ -227,6 +238,7 @@ export function LiveSessionsPanel({
       setSelectedSessionId(created.id);
       setShowScheduleForm(false);
       setMeetingUrl("");
+      setMeetingProvider("auto");
       setNotice({ kind: "ok", text: "تمت جدولة الحصة بنجاح وتجهيز كشف الحضور." });
       invalidateTeaching(created.id);
     },
@@ -368,13 +380,32 @@ export function LiveSessionsPanel({
             </label>
 
             <label className="space-y-1 text-xs">
-              <span className="text-neutral-600">رابط الاجتماع (اختياري)</span>
+              <span className="text-neutral-600">مزوّد رابط الاجتماع</span>
+              <select
+                data-testid="teaching-meeting-provider"
+                value={meetingProvider}
+                onChange={(e) =>
+                  setMeetingProvider(
+                    e.target.value as "auto" | "zoom" | "google_meet" | "manual"
+                  )
+                }
+                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-400"
+              >
+                <option value="auto">تلقائي (الحساب المربوط أو بدون رابط)</option>
+                <option value="zoom">Zoom</option>
+                <option value="google_meet">Google Meet</option>
+                <option value="manual">رابط يدوي</option>
+              </select>
+            </label>
+
+            <label className="space-y-1 text-xs sm:col-span-2">
+              <span className="text-neutral-600">رابط الاجتماع اليدوي (بديل اختياري)</span>
               <input
                 type="url"
                 data-testid="teaching-meeting-url"
                 value={meetingUrl}
                 onChange={(e) => setMeetingUrl(e.target.value)}
-                placeholder="https://zoom.us/j/..."
+                placeholder="https://zoom.us/j/... أو https://meet.google.com/..."
                 className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-400"
               />
             </label>

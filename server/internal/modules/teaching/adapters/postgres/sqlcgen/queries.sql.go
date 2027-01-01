@@ -28,8 +28,110 @@ func (q *Queries) CancelAllSessionAttendance(ctx context.Context, arg CancelAllS
 	return err
 }
 
+const consumeOAuthNonce = `-- name: ConsumeOAuthNonce :execrows
+UPDATE teaching_oauth_nonces
+SET consumed_at = $5
+WHERE nonce = $1
+  AND org_id = $2
+  AND teacher_id = $3
+  AND provider = $4
+  AND consumed_at IS NULL
+  AND expires_at > $5
+`
+
+type ConsumeOAuthNonceParams struct {
+	Nonce      string
+	OrgID      uuid.UUID
+	TeacherID  uuid.UUID
+	Provider   string
+	ConsumedAt *time.Time
+}
+
+func (q *Queries) ConsumeOAuthNonce(ctx context.Context, arg ConsumeOAuthNonceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, consumeOAuthNonce,
+		arg.Nonce,
+		arg.OrgID,
+		arg.TeacherID,
+		arg.Provider,
+		arg.ConsumedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createOAuthNonce = `-- name: CreateOAuthNonce :exec
+INSERT INTO teaching_oauth_nonces (nonce, org_id, teacher_id, provider, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreateOAuthNonceParams struct {
+	Nonce     string
+	OrgID     uuid.UUID
+	TeacherID uuid.UUID
+	Provider  string
+	ExpiresAt time.Time
+}
+
+func (q *Queries) CreateOAuthNonce(ctx context.Context, arg CreateOAuthNonceParams) error {
+	_, err := q.db.Exec(ctx, createOAuthNonce,
+		arg.Nonce,
+		arg.OrgID,
+		arg.TeacherID,
+		arg.Provider,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const deleteMeetingConnection = `-- name: DeleteMeetingConnection :exec
+DELETE FROM teaching_meeting_connections
+WHERE org_id = $1 AND teacher_id = $2 AND provider = $3
+`
+
+type DeleteMeetingConnectionParams struct {
+	OrgID     uuid.UUID
+	TeacherID uuid.UUID
+	Provider  string
+}
+
+func (q *Queries) DeleteMeetingConnection(ctx context.Context, arg DeleteMeetingConnectionParams) error {
+	_, err := q.db.Exec(ctx, deleteMeetingConnection, arg.OrgID, arg.TeacherID, arg.Provider)
+	return err
+}
+
+const getMeetingConnection = `-- name: GetMeetingConnection :one
+SELECT org_id, teacher_id, provider, account_email, access_token_enc, refresh_token_enc, expires_at, connected_at, updated_at
+FROM teaching_meeting_connections
+WHERE org_id = $1 AND teacher_id = $2 AND provider = $3
+`
+
+type GetMeetingConnectionParams struct {
+	OrgID     uuid.UUID
+	TeacherID uuid.UUID
+	Provider  string
+}
+
+func (q *Queries) GetMeetingConnection(ctx context.Context, arg GetMeetingConnectionParams) (TeachingMeetingConnection, error) {
+	row := q.db.QueryRow(ctx, getMeetingConnection, arg.OrgID, arg.TeacherID, arg.Provider)
+	var i TeachingMeetingConnection
+	err := row.Scan(
+		&i.OrgID,
+		&i.TeacherID,
+		&i.Provider,
+		&i.AccountEmail,
+		&i.AccessTokenEnc,
+		&i.RefreshTokenEnc,
+		&i.ExpiresAt,
+		&i.ConnectedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND id = $2
 `
@@ -40,17 +142,19 @@ type GetSessionByIDParams struct {
 }
 
 type GetSessionByIDRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) GetSessionByID(ctx context.Context, arg GetSessionByIDParams) (GetSessionByIDRow, error) {
@@ -65,6 +169,8 @@ func (q *Queries) GetSessionByID(ctx context.Context, arg GetSessionByIDParams) 
 		&i.EndsAt,
 		&i.Status,
 		&i.MeetingUrl,
+		&i.MeetingProvider,
+		&i.MeetingExternalID,
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -73,7 +179,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, arg GetSessionByIDParams) 
 }
 
 const getSessionByIDForUpdate = `-- name: GetSessionByIDForUpdate :one
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND id = $2
 FOR UPDATE
@@ -85,17 +191,19 @@ type GetSessionByIDForUpdateParams struct {
 }
 
 type GetSessionByIDForUpdateRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) GetSessionByIDForUpdate(ctx context.Context, arg GetSessionByIDForUpdateParams) (GetSessionByIDForUpdateRow, error) {
@@ -110,6 +218,8 @@ func (q *Queries) GetSessionByIDForUpdate(ctx context.Context, arg GetSessionByI
 		&i.EndsAt,
 		&i.Status,
 		&i.MeetingUrl,
+		&i.MeetingProvider,
+		&i.MeetingExternalID,
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -118,7 +228,7 @@ func (q *Queries) GetSessionByIDForUpdate(ctx context.Context, arg GetSessionByI
 }
 
 const getSessionByIdempotencyKey = `-- name: GetSessionByIdempotencyKey :one
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND idempotency_key = $2
 `
@@ -129,17 +239,19 @@ type GetSessionByIdempotencyKeyParams struct {
 }
 
 type GetSessionByIdempotencyKeyRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) GetSessionByIdempotencyKey(ctx context.Context, arg GetSessionByIdempotencyKeyParams) (GetSessionByIdempotencyKeyRow, error) {
@@ -154,6 +266,8 @@ func (q *Queries) GetSessionByIdempotencyKey(ctx context.Context, arg GetSession
 		&i.EndsAt,
 		&i.Status,
 		&i.MeetingUrl,
+		&i.MeetingProvider,
+		&i.MeetingExternalID,
 		&i.IdempotencyKey,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -180,22 +294,24 @@ func (q *Queries) GetUserTimezone(ctx context.Context, arg GetUserTimezoneParams
 }
 
 const insertSession = `-- name: InsertSession :exec
-INSERT INTO teaching_sessions (id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO teaching_sessions (id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type InsertSessionParams struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) error {
@@ -208,6 +324,8 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.EndsAt,
 		arg.Status,
 		arg.MeetingUrl,
+		arg.MeetingProvider,
+		arg.MeetingExternalID,
 		arg.IdempotencyKey,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -254,6 +372,48 @@ func (q *Queries) InsertSessionAttendance(ctx context.Context, arg InsertSession
 		arg.MarkedAt,
 	)
 	return err
+}
+
+const listMeetingConnectionsByTeacher = `-- name: ListMeetingConnectionsByTeacher :many
+SELECT org_id, teacher_id, provider, account_email, access_token_enc, refresh_token_enc, expires_at, connected_at, updated_at
+FROM teaching_meeting_connections
+WHERE org_id = $1 AND teacher_id = $2
+ORDER BY provider ASC
+`
+
+type ListMeetingConnectionsByTeacherParams struct {
+	OrgID     uuid.UUID
+	TeacherID uuid.UUID
+}
+
+func (q *Queries) ListMeetingConnectionsByTeacher(ctx context.Context, arg ListMeetingConnectionsByTeacherParams) ([]TeachingMeetingConnection, error) {
+	rows, err := q.db.Query(ctx, listMeetingConnectionsByTeacher, arg.OrgID, arg.TeacherID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TeachingMeetingConnection{}
+	for rows.Next() {
+		var i TeachingMeetingConnection
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.TeacherID,
+			&i.Provider,
+			&i.AccountEmail,
+			&i.AccessTokenEnc,
+			&i.RefreshTokenEnc,
+			&i.ExpiresAt,
+			&i.ConnectedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listSessionAttendance = `-- name: ListSessionAttendance :many
@@ -307,24 +467,26 @@ func (q *Queries) ListSessionAttendance(ctx context.Context, arg ListSessionAtte
 }
 
 const listSessionsByAcademy = `-- name: ListSessionsByAcademy :many
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1
 ORDER BY starts_at ASC
 `
 
 type ListSessionsByAcademyRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) ListSessionsByAcademy(ctx context.Context, orgID uuid.UUID) ([]ListSessionsByAcademyRow, error) {
@@ -345,6 +507,8 @@ func (q *Queries) ListSessionsByAcademy(ctx context.Context, orgID uuid.UUID) ([
 			&i.EndsAt,
 			&i.Status,
 			&i.MeetingUrl,
+			&i.MeetingProvider,
+			&i.MeetingExternalID,
 			&i.IdempotencyKey,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -360,7 +524,7 @@ func (q *Queries) ListSessionsByAcademy(ctx context.Context, orgID uuid.UUID) ([
 }
 
 const listSessionsByParticipant = `-- name: ListSessionsByParticipant :many
-SELECT DISTINCT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.idempotency_key, ts.created_at, ts.updated_at
+SELECT DISTINCT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.meeting_provider, ts.meeting_external_id, ts.idempotency_key, ts.created_at, ts.updated_at
 FROM teaching_sessions ts
 LEFT JOIN teaching_session_attendance tsa
   ON tsa.org_id = ts.org_id AND tsa.session_id = ts.id
@@ -374,17 +538,19 @@ type ListSessionsByParticipantParams struct {
 }
 
 type ListSessionsByParticipantRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) ListSessionsByParticipant(ctx context.Context, arg ListSessionsByParticipantParams) ([]ListSessionsByParticipantRow, error) {
@@ -405,6 +571,8 @@ func (q *Queries) ListSessionsByParticipant(ctx context.Context, arg ListSession
 			&i.EndsAt,
 			&i.Status,
 			&i.MeetingUrl,
+			&i.MeetingProvider,
+			&i.MeetingExternalID,
 			&i.IdempotencyKey,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -420,7 +588,7 @@ func (q *Queries) ListSessionsByParticipant(ctx context.Context, arg ListSession
 }
 
 const listSessionsByStudent = `-- name: ListSessionsByStudent :many
-SELECT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.idempotency_key, ts.created_at, ts.updated_at
+SELECT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.meeting_provider, ts.meeting_external_id, ts.idempotency_key, ts.created_at, ts.updated_at
 FROM teaching_sessions ts
 JOIN teaching_session_attendance tsa
   ON tsa.org_id = ts.org_id AND tsa.session_id = ts.id
@@ -434,17 +602,19 @@ type ListSessionsByStudentParams struct {
 }
 
 type ListSessionsByStudentRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) ListSessionsByStudent(ctx context.Context, arg ListSessionsByStudentParams) ([]ListSessionsByStudentRow, error) {
@@ -465,6 +635,8 @@ func (q *Queries) ListSessionsByStudent(ctx context.Context, arg ListSessionsByS
 			&i.EndsAt,
 			&i.Status,
 			&i.MeetingUrl,
+			&i.MeetingProvider,
+			&i.MeetingExternalID,
 			&i.IdempotencyKey,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -480,7 +652,7 @@ func (q *Queries) ListSessionsByStudent(ctx context.Context, arg ListSessionsByS
 }
 
 const listSessionsByTeacher = `-- name: ListSessionsByTeacher :many
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND teacher_id = $2
 ORDER BY starts_at ASC
@@ -492,17 +664,19 @@ type ListSessionsByTeacherParams struct {
 }
 
 type ListSessionsByTeacherRow struct {
-	ID             uuid.UUID
-	OrgID          uuid.UUID
-	ClassGroupID   uuid.UUID
-	TeacherID      uuid.UUID
-	StartsAt       time.Time
-	EndsAt         time.Time
-	Status         string
-	MeetingUrl     string
-	IdempotencyKey *string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	ClassGroupID      uuid.UUID
+	TeacherID         uuid.UUID
+	StartsAt          time.Time
+	EndsAt            time.Time
+	Status            string
+	MeetingUrl        string
+	MeetingProvider   string
+	MeetingExternalID string
+	IdempotencyKey    *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (q *Queries) ListSessionsByTeacher(ctx context.Context, arg ListSessionsByTeacherParams) ([]ListSessionsByTeacherRow, error) {
@@ -523,6 +697,8 @@ func (q *Queries) ListSessionsByTeacher(ctx context.Context, arg ListSessionsByT
 			&i.EndsAt,
 			&i.Status,
 			&i.MeetingUrl,
+			&i.MeetingProvider,
+			&i.MeetingExternalID,
 			&i.IdempotencyKey,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -619,6 +795,49 @@ func (q *Queries) UpdateUserTimezone(ctx context.Context, arg UpdateUserTimezone
 		arg.OrgID,
 		arg.UserID,
 		arg.Timezone,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const upsertMeetingConnection = `-- name: UpsertMeetingConnection :exec
+INSERT INTO teaching_meeting_connections (
+  org_id, teacher_id, provider, account_email, access_token_enc, refresh_token_enc, expires_at, connected_at, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (org_id, teacher_id, provider) DO UPDATE
+SET account_email = EXCLUDED.account_email,
+    access_token_enc = EXCLUDED.access_token_enc,
+    refresh_token_enc = CASE
+      WHEN EXCLUDED.refresh_token_enc <> '' THEN EXCLUDED.refresh_token_enc
+      ELSE teaching_meeting_connections.refresh_token_enc
+    END,
+    expires_at = EXCLUDED.expires_at,
+    updated_at = EXCLUDED.updated_at
+`
+
+type UpsertMeetingConnectionParams struct {
+	OrgID           uuid.UUID
+	TeacherID       uuid.UUID
+	Provider        string
+	AccountEmail    string
+	AccessTokenEnc  string
+	RefreshTokenEnc string
+	ExpiresAt       *time.Time
+	ConnectedAt     time.Time
+	UpdatedAt       time.Time
+}
+
+func (q *Queries) UpsertMeetingConnection(ctx context.Context, arg UpsertMeetingConnectionParams) error {
+	_, err := q.db.Exec(ctx, upsertMeetingConnection,
+		arg.OrgID,
+		arg.TeacherID,
+		arg.Provider,
+		arg.AccountEmail,
+		arg.AccessTokenEnc,
+		arg.RefreshTokenEnc,
+		arg.ExpiresAt,
+		arg.ConnectedAt,
 		arg.UpdatedAt,
 	)
 	return err

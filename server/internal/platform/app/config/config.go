@@ -41,6 +41,19 @@ type Config struct {
 	Server   ServerConfig
 	Email    EmailConfig
 	Storage  StorageConfig
+	Meeting  MeetingConfig
+}
+
+// MeetingConfig holds central OAuth callback and encryption settings for Zoom and Google Meet (ADR-0003).
+type MeetingConfig struct {
+	ZoomClientID           string `envconfig:"ZOOM_CLIENT_ID"`
+	ZoomClientSecret       string `envconfig:"ZOOM_CLIENT_SECRET"`
+	GoogleClientID         string `envconfig:"GOOGLE_OAUTH_CLIENT_ID"`
+	GoogleClientSecret     string `envconfig:"GOOGLE_OAUTH_CLIENT_SECRET"`
+	OAuthCallbackBaseURL   string `envconfig:"OAUTH_CALLBACK_BASE_URL"`
+	OAuthStateSecret       string `envconfig:"OAUTH_STATE_SECRET"`
+	TokenEncryptionKey     string `envconfig:"OAUTH_TOKEN_ENCRYPTION_KEY"`
+	FrontendRedirectScheme string `envconfig:"OAUTH_FRONTEND_SCHEME"`
 }
 
 // AppConfig contains general application settings.

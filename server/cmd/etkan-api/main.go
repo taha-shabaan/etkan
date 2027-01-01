@@ -13,8 +13,12 @@ import (
 	"time"
 
 	etkanapp "github.com/etkan/server/internal/app"
+	"github.com/etkan/server/internal/infrastructure/meeting/googlemeet"
+	meetingnoop "github.com/etkan/server/internal/infrastructure/meeting/noop"
+	"github.com/etkan/server/internal/infrastructure/meeting/zoom"
 	"github.com/etkan/server/internal/platform/app/config"
 	"github.com/etkan/server/internal/platform/database"
+	"github.com/etkan/server/internal/shared/contracts/meeting"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -63,16 +67,37 @@ func run() error {
 		}
 	}
 
+	meetingProviders := map[meeting.Provider]meeting.MeetingProvider{
+		meeting.ProviderZoom:       meetingnoop.New(meeting.ProviderZoom),
+		meeting.ProviderGoogleMeet: meetingnoop.New(meeting.ProviderGoogleMeet),
+	}
+	if strings.TrimSpace(cfg.Meeting.ZoomClientID) != "" && strings.TrimSpace(cfg.Meeting.ZoomClientSecret) != "" {
+		meetingProviders[meeting.ProviderZoom] = zoom.New(cfg.Meeting.ZoomClientID, cfg.Meeting.ZoomClientSecret)
+	}
+	if strings.TrimSpace(cfg.Meeting.GoogleClientID) != "" && strings.TrimSpace(cfg.Meeting.GoogleClientSecret) != "" {
+		meetingProviders[meeting.ProviderGoogleMeet] = googlemeet.New(cfg.Meeting.GoogleClientID, cfg.Meeting.GoogleClientSecret)
+	}
+
+	callbackBase := strings.TrimSpace(cfg.Meeting.OAuthCallbackBaseURL)
+	if callbackBase == "" {
+		callbackBase = cfg.PublicOrigin()
+	}
+
 	application, err := etkanapp.New(
 		etkanapp.Options{
-			BaseDomain:  cfg.App.BaseDomain,
-			CORSOrigins: cfg.Server.CORSOrigins,
-			JWTSecret:   cfg.JWT.Secret,
+			BaseDomain:           cfg.App.BaseDomain,
+			CORSOrigins:          cfg.Server.CORSOrigins,
+			JWTSecret:            cfg.JWT.Secret,
+			OAuthCallbackBaseURL: callbackBase,
+			OAuthStateSecret:     cfg.Meeting.OAuthStateSecret,
+			OAuthTokenEncryptKey: cfg.Meeting.TokenEncryptionKey,
+			OAuthFrontendScheme:  cfg.Meeting.FrontendRedirectScheme,
 		},
 		etkanapp.ExternalPorts{
-			Logger: logger,
-			DB:     dbPool,
-			Redis:  redisClient,
+			Logger:           logger,
+			DB:               dbPool,
+			Redis:            redisClient,
+			MeetingProviders: meetingProviders,
 		},
 	)
 	if err != nil {

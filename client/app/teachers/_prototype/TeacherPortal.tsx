@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useSession } from "@/components/auth/useSession";
 import { LiveSessionsPanel } from "@/components/teaching/LiveSessionsPanel";
+import { MeetingConnectionsCard } from "@/components/teaching/MeetingConnectionsCard";
 import {
   getMemberEffectivePermissions,
   protoStoreActions,
@@ -77,6 +78,38 @@ export function TeacherPortal() {
   );
   const [customGameSubj, setCustomGameSubj] = useState<"quran" | "arabic">("quran");
   const [localToast, setLocalToast] = useState<string | null>(null);
+  const searchQuery = useSyncExternalStore(
+    () => () => {},
+    () => window.location.search,
+    () => ""
+  );
+  const oauthBanner = (() => {
+    if (!isLive || !searchQuery) return null;
+    const params = new URLSearchParams(searchQuery);
+    const connected = params.get("meeting_connected");
+    if (connected) {
+      return {
+        kind: "ok" as const,
+        text: `تم ربط حساب ${connected === "google_meet" ? "Google Meet" : "Zoom"} بنجاح.`,
+      };
+    }
+    const oauthErr = params.get("meeting_error");
+    if (oauthErr) {
+      const errorLabels: Record<string, string> = {
+        access_denied: "تم إلغاء صلاحية الربط",
+        missing_code: "لم يصل رمز التحقق",
+        exchange_failed: "تعذّر إكمال تبادل التوكن",
+        invalid_scope: "صلاحيات الحساب غير مكتملة",
+        temporarily_unavailable: "الخدمة غير متاحة مؤقتاً",
+      };
+      const label = errorLabels[oauthErr] ?? "خطأ غير متوقع";
+      return {
+        kind: "err" as const,
+        text: `لم يكتمل ربط حساب البث (${label}) — يمكنك المحاولة مجدداً أو إدخال رابط يدوي.`,
+      };
+    }
+    return null;
+  })();
 
   const selectSession = (id: string) => {
     setSelectedSessionId(id);
@@ -143,32 +176,36 @@ export function TeacherPortal() {
             })}
           </nav>
 
-          {/* OAuth Integration Mini-Card */}
-          <div className="mt-5 rounded-xl border border-neutral-200/80 bg-[#FAFAFA] p-3 text-[11px]">
-            <p className="font-semibold text-neutral-700">ربط حسابات البث (OAuth)</p>
-            <div className="mt-2 space-y-1.5">
-              <button
-                type="button"
-                onClick={() => setZoomConnected((v) => !v)}
-                className="flex w-full items-center justify-between rounded-md bg-white px-2 py-1.5 border border-neutral-200/70 cursor-pointer"
-              >
-                <span>Zoom</span>
-                <span className={zoomConnected ? "text-emerald-700 font-medium" : "text-neutral-400"}>
-                  {zoomConnected ? "متصل ✓" : "ربط"}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMeetConnected((v) => !v)}
-                className="flex w-full items-center justify-between rounded-md bg-white px-2 py-1.5 border border-neutral-200/70 cursor-pointer"
-              >
-                <span>Google Meet</span>
-                <span className={meetConnected ? "text-emerald-700 font-medium" : "text-neutral-400"}>
-                  {meetConnected ? "متصل ✓" : "ربط"}
-                </span>
-              </button>
+          {/* OAuth Integration Mini-Card (live per-teacher API when authenticated, demo toggle otherwise) */}
+          {isLive ? (
+            <MeetingConnectionsCard slug={session.slug} />
+          ) : (
+            <div className="mt-5 rounded-xl border border-neutral-200/80 bg-[#FAFAFA] p-3 text-[11px]">
+              <p className="font-semibold text-neutral-700">ربط حسابات البث (OAuth)</p>
+              <div className="mt-2 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setZoomConnected((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-md bg-white px-2 py-1.5 border border-neutral-200/70 cursor-pointer"
+                >
+                  <span>Zoom</span>
+                  <span className={zoomConnected ? "text-emerald-700 font-medium" : "text-neutral-400"}>
+                    {zoomConnected ? "متصل ✓" : "ربط"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMeetConnected((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-md bg-white px-2 py-1.5 border border-neutral-200/70 cursor-pointer"
+                >
+                  <span>Google Meet</span>
+                  <span className={meetConnected ? "text-emerald-700 font-medium" : "text-neutral-400"}>
+                    {meetConnected ? "متصل ✓" : "ربط"}
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Active Teacher Profile (real session when authenticated, RBAC preview switcher otherwise) */}
@@ -240,6 +277,19 @@ export function TeacherPortal() {
               عدّل صلاحيات هذا الدور ←
             </Link>
           </div>
+
+          {oauthBanner && (
+            <div
+              data-testid="meeting-oauth-banner"
+              className={`rounded-lg border px-4 py-2 text-xs ${
+                oauthBanner.kind === "err"
+                  ? "border-rose-200 bg-rose-50 text-rose-800"
+                  : "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+              }`}
+            >
+              {oauthBanner.text}
+            </div>
+          )}
 
           {(store.lastEvent || localToast) && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900">

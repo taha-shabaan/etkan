@@ -1,37 +1,37 @@
 -- name: InsertSession :exec
-INSERT INTO teaching_sessions (id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+INSERT INTO teaching_sessions (id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: GetSessionByID :one
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND id = $2;
 
 -- name: GetSessionByIDForUpdate :one
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND id = $2
 FOR UPDATE;
 
 -- name: GetSessionByIdempotencyKey :one
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND idempotency_key = $2;
 
 -- name: ListSessionsByAcademy :many
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1
 ORDER BY starts_at ASC;
 
 -- name: ListSessionsByTeacher :many
-SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, idempotency_key, created_at, updated_at
+SELECT id, org_id, class_group_id, teacher_id, starts_at, ends_at, status, meeting_url, meeting_provider, meeting_external_id, idempotency_key, created_at, updated_at
 FROM teaching_sessions
 WHERE org_id = $1 AND teacher_id = $2
 ORDER BY starts_at ASC;
 
 -- name: ListSessionsByStudent :many
-SELECT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.idempotency_key, ts.created_at, ts.updated_at
+SELECT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.meeting_provider, ts.meeting_external_id, ts.idempotency_key, ts.created_at, ts.updated_at
 FROM teaching_sessions ts
 JOIN teaching_session_attendance tsa
   ON tsa.org_id = ts.org_id AND tsa.session_id = ts.id
@@ -39,7 +39,7 @@ WHERE ts.org_id = $1 AND tsa.student_id = $2
 ORDER BY ts.starts_at ASC;
 
 -- name: ListSessionsByParticipant :many
-SELECT DISTINCT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.idempotency_key, ts.created_at, ts.updated_at
+SELECT DISTINCT ts.id, ts.org_id, ts.class_group_id, ts.teacher_id, ts.starts_at, ts.ends_at, ts.status, ts.meeting_url, ts.meeting_provider, ts.meeting_external_id, ts.idempotency_key, ts.created_at, ts.updated_at
 FROM teaching_sessions ts
 LEFT JOIN teaching_session_attendance tsa
   ON tsa.org_id = ts.org_id AND tsa.session_id = ts.id
@@ -95,3 +95,47 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (org_id, user_id) DO UPDATE
 SET timezone = EXCLUDED.timezone,
     updated_at = EXCLUDED.updated_at;
+
+-- name: UpsertMeetingConnection :exec
+INSERT INTO teaching_meeting_connections (
+  org_id, teacher_id, provider, account_email, access_token_enc, refresh_token_enc, expires_at, connected_at, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (org_id, teacher_id, provider) DO UPDATE
+SET account_email = EXCLUDED.account_email,
+    access_token_enc = EXCLUDED.access_token_enc,
+    refresh_token_enc = CASE
+      WHEN EXCLUDED.refresh_token_enc <> '' THEN EXCLUDED.refresh_token_enc
+      ELSE teaching_meeting_connections.refresh_token_enc
+    END,
+    expires_at = EXCLUDED.expires_at,
+    updated_at = EXCLUDED.updated_at;
+
+-- name: GetMeetingConnection :one
+SELECT org_id, teacher_id, provider, account_email, access_token_enc, refresh_token_enc, expires_at, connected_at, updated_at
+FROM teaching_meeting_connections
+WHERE org_id = $1 AND teacher_id = $2 AND provider = $3;
+
+-- name: ListMeetingConnectionsByTeacher :many
+SELECT org_id, teacher_id, provider, account_email, access_token_enc, refresh_token_enc, expires_at, connected_at, updated_at
+FROM teaching_meeting_connections
+WHERE org_id = $1 AND teacher_id = $2
+ORDER BY provider ASC;
+
+-- name: DeleteMeetingConnection :exec
+DELETE FROM teaching_meeting_connections
+WHERE org_id = $1 AND teacher_id = $2 AND provider = $3;
+
+-- name: CreateOAuthNonce :exec
+INSERT INTO teaching_oauth_nonces (nonce, org_id, teacher_id, provider, expires_at)
+VALUES ($1, $2, $3, $4, $5);
+
+-- name: ConsumeOAuthNonce :execrows
+UPDATE teaching_oauth_nonces
+SET consumed_at = $5
+WHERE nonce = $1
+  AND org_id = $2
+  AND teacher_id = $3
+  AND provider = $4
+  AND consumed_at IS NULL
+  AND expires_at > $5;
