@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,6 +15,9 @@ import (
 	"github.com/etkan/server/internal/modules/communication/app"
 	"github.com/etkan/server/internal/modules/communication/domain"
 	"github.com/etkan/server/internal/shared/contracts/auth"
+	"github.com/etkan/server/internal/shared/contracts/iamreader"
+	"github.com/etkan/server/internal/shared/contracts/security"
+	kTenant "github.com/etkan/server/internal/shared/kernel/tenant"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -32,16 +36,33 @@ type UseCases interface {
 type Handler struct {
 	svc           UseCases
 	hub           *ws.Hub
+	academyFacade academycontracts.Facade
+	iamReader     iamreader.Reader
+	tokenMgr      security.TokenManager
+	baseDomain    string
 	subdomainMW   gin.HandlerFunc
 	requireAuthMW gin.HandlerFunc
 	upgrader      websocket.Upgrader
 }
 
-func NewHandler(svc UseCases, hub *ws.Hub, allowedOrigins []string, subdomainMW, requireAuthMW gin.HandlerFunc) *Handler {
+func NewHandler(
+	svc UseCases,
+	hub *ws.Hub,
+	academyFacade academycontracts.Facade,
+	iamReader iamreader.Reader,
+	tokenMgr security.TokenManager,
+	baseDomain string,
+	allowedOrigins []string,
+	subdomainMW, requireAuthMW gin.HandlerFunc,
+) *Handler {
 	allowAll := slices.Contains(allowedOrigins, "*")
 	return &Handler{
 		svc:           svc,
 		hub:           hub,
+		academyFacade: academyFacade,
+		iamReader:     iamReader,
+		tokenMgr:      tokenMgr,
+		baseDomain:    strings.ToLower(strings.TrimSuffix(strings.TrimSpace(baseDomain), ".")),
 		subdomainMW:   subdomainMW,
 		requireAuthMW: requireAuthMW,
 		upgrader: websocket.Upgrader{
@@ -89,7 +110,135 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	comm.GET("/conversations/:conversationId/messages", h.listMessages)
 	comm.POST("/conversations/:conversationId/messages", h.sendText)
 	comm.POST("/conversations/:conversationId/attachments", h.uploadAttachment)
-	comm.GET("/ws", h.connectWS)
+	comm.GET("/ws-ticket", h.issueWSTicket)
+
+	// WebSocket upgrade supports both same-origin cookie/Bearer (subdomainMW + requireAuthMW)
+	// and direct cross-origin wss:// upgrades authenticated via short-lived WS ticket.
+	v1.GET(
+		"/academy/communication/ws",
+		h.wsResolveTenantOrTicket(),
+		h.wsRequireAuth(),
+		h.connectWS,
+	)
+}
+
+const wsTicketAuthedKey = "ws_ticket_authed"
+
+func (h *Handler) issueWSTicket(c *gin.Context) {
+	academyID, caller, ok := requireCommContext(c)
+	if !ok {
+		return
+	}
+	if h.tokenMgr == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "ws tickets not configured"})
+		return
+	}
+	ac, _ := auth.Get(c.Request.Context())
+	ticket, err := h.tokenMgr.IssueWSToken(security.AccessTokenParams{
+		UserID:   caller.UserID,
+		TenantID: academyID,
+		UserType: string(ac.GetUserType()),
+		Roles:    caller.Roles,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to issue ws ticket"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ticket": ticket, "expires_in": 60})
+}
+
+func (h *Handler) wsResolveTenantOrTicket() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ticket := strings.TrimSpace(c.Query("ticket"))
+		if ticket == "" {
+			if h.subdomainMW != nil {
+				h.subdomainMW(c)
+				return
+			}
+			c.Next()
+			return
+		}
+
+		if h.tokenMgr == nil || h.academyFacade == nil || h.iamReader == nil {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "ws ticket auth not configured"})
+			return
+		}
+		claims, err := h.tokenMgr.VerifyWSToken(ticket)
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired ws ticket"})
+			return
+		}
+
+		slug := extractSubdomainOrQuery(c.Request.Host, h.baseDomain, c.Query("academy"))
+		if slug == "" {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "academy slug is required"})
+			return
+		}
+		view, err := h.academyFacade.ResolveSlug(c.Request.Context(), slug)
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+			return
+		}
+		if view.ID != claims.TenantID.String() {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "academy tenant mismatch"})
+			return
+		}
+
+		authData, err := h.iamReader.LoadUserAuth(c.Request.Context(), claims.TenantID, claims.UserID)
+		if err != nil || len(authData.Roles) == 0 {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+
+		ac := auth.Context{
+			UserID:        claims.UserID,
+			TenantID:      claims.TenantID,
+			Roles:         authData.Roles,
+			Permissions:   authData.Permissions,
+			UserType:      auth.UserType(claims.UserType),
+			EmailVerified: claims.EmailVerified,
+		}
+		ctx := auth.Set(c.Request.Context(), ac)
+		ctx = kTenant.WithTenantID(ctx, claims.TenantID.String())
+		c.Request = c.Request.WithContext(ctx)
+		c.Set("academy", view)
+		c.Set(wsTicketAuthedKey, true)
+		c.Next()
+	}
+}
+
+func (h *Handler) wsRequireAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, ok := c.Get(wsTicketAuthedKey); ok {
+			c.Next()
+			return
+		}
+		if h.requireAuthMW != nil {
+			h.requireAuthMW(c)
+			return
+		}
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "communication auth not configured"})
+	}
+}
+
+func extractSubdomainOrQuery(hostHeader, baseDomain, querySlug string) string {
+	h := hostHeader
+	if stripped, _, err := net.SplitHostPort(hostHeader); err == nil {
+		h = stripped
+	}
+	h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+	for _, suffix := range []string{"." + baseDomain, ".localhost"} {
+		if suffix == "." {
+			continue
+		}
+		if strings.HasSuffix(h, suffix) {
+			sub := strings.TrimSuffix(h, suffix)
+			if sub != "" && !strings.Contains(sub, ".") {
+				return sub
+			}
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(querySlug))
 }
 
 func requireCommContext(c *gin.Context) (uuid.UUID, app.CallerScope, bool) {

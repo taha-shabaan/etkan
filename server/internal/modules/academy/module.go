@@ -93,3 +93,8 @@ func (m *Module) ConfigureRoster(repo domain.RosterRepository, requireAuthMW gin
 	m.service.SetRosterRepository(repo)
 	m.handler.SetRequireAuth(requireAuthMW)
 }
+
+// SetTrustedProxySecret configures the shared secret used by BFF proxies to assert X-Academy-Slug.
+func (m *Module) SetTrustedProxySecret(secret string) {
+	m.handler.SetTrustedProxySecret(secret)
+}

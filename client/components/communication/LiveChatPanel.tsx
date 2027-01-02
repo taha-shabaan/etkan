@@ -49,6 +49,7 @@ export function LiveChatPanel({
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [showAnnouncementForm, setShowAnnouncementForm] = useState(false);
   const [announcementTitle, setAnnouncementTitle] = useState("");
+  const [wsConnected, setWsConnected] = useState(false);
 
   const effectiveScope: "own" | "all" = canModerateAll ? scope : "own";
 
@@ -56,6 +57,7 @@ export function LiveChatPanel({
     queryKey: queryKeys.conversations(slug, effectiveScope),
     queryFn: () =>
       api.listConversations(slug, effectiveScope === "all" ? "all" : undefined),
+    refetchInterval: wsConnected ? false : 4000,
   });
 
   const conversations: ConversationView[] = convsQuery.data?.conversations ?? [];
@@ -67,40 +69,72 @@ export function LiveChatPanel({
     queryKey: queryKeys.chatMessages(slug, activeConvId),
     queryFn: () => api.listMessages(activeConvId, slug),
     enabled: Boolean(activeConvId),
+    refetchInterval: wsConnected ? false : 4000,
   });
 
   const messages: ChatMessageView[] = messagesQuery.data?.messages ?? [];
 
-  // Subscribe to real-time WebSocket updates when running in browser.
+  // Subscribe to real-time WebSocket updates (same-origin WS locally/custom domain,
+  // or short-lived WS ticket against NEXT_PUBLIC_WS_URL across Vercel -> Render).
   useEffect(() => {
     if (typeof window === "undefined" || !slug) return;
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/api/v1/academy/communication/ws`;
+    let cancelled = false;
     let socket: WebSocket | null = null;
-    try {
-      socket = new WebSocket(wsUrl);
-      socket.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(String(event.data)) as {
-            type?: string;
-            conversation_id?: string;
-          };
-          if (parsed.type === "chat.message.created" && parsed.conversation_id) {
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.chatMessages(slug, parsed.conversation_id),
-            });
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.conversations(slug, effectiveScope),
-            });
-          }
-        } catch {
-          // Ignore non-JSON frames.
+
+    const handleFrame = (event: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(event.data)) as {
+          type?: string;
+          conversation_id?: string;
+        };
+        if (parsed.type === "chat.message.created" && parsed.conversation_id) {
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.chatMessages(slug, parsed.conversation_id),
+          });
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.conversations(slug, effectiveScope),
+          });
         }
-      };
-    } catch {
-      return;
-    }
+      } catch {
+        // Ignore non-JSON frames.
+      }
+    };
+
+    const connect = async () => {
+      let wsUrl: string;
+      const remoteOrigin = process.env.NEXT_PUBLIC_WS_URL?.trim();
+      if (remoteOrigin) {
+        try {
+          const { ticket } = await api.getChatWSTicket(slug);
+          if (cancelled) return;
+          const wsOrigin = remoteOrigin
+            .replace(/^https:\/\//i, "wss://")
+            .replace(/^http:\/\//i, "ws://")
+            .replace(/\/+$/, "");
+          wsUrl = `${wsOrigin}/api/v1/academy/communication/ws?academy=${encodeURIComponent(slug)}&ticket=${encodeURIComponent(ticket)}`;
+        } catch {
+          return;
+        }
+      } else {
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        wsUrl = `${protocol}//${window.location.host}/api/v1/academy/communication/ws`;
+      }
+
+      if (cancelled) return;
+      try {
+        socket = new WebSocket(wsUrl);
+        socket.onopen = () => setWsConnected(true);
+        socket.onclose = () => setWsConnected(false);
+        socket.onerror = () => setWsConnected(false);
+        socket.onmessage = handleFrame;
+      } catch {
+        // Graceful fallback to 4s query polling remains active.
+      }
+    };
+
+    void connect();
     return () => {
+      cancelled = true;
       socket?.close();
     };
   }, [slug, effectiveScope, queryClient]);

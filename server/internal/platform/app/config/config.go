@@ -62,6 +62,7 @@ type AppConfig struct {
 	Environment Environment `envconfig:"APP_ENV" default:"development"`
 	LogLevel    string      `envconfig:"LOG_LEVEL" default:"info"`
 	BaseDomain  string      `envconfig:"APP_BASE_DOMAIN" default:"etkan.com"`
+	AutoMigrate bool        `envconfig:"AUTO_MIGRATE" default:"false"`
 }
 
 // DatabaseConfig contains PostgreSQL connection settings.
@@ -100,13 +101,14 @@ type AuthConfig struct {
 
 // ServerConfig contains HTTP server settings.
 type ServerConfig struct {
-	Host          string        `envconfig:"SERVER_HOST" default:"0.0.0.0"`
-	Port          int           `envconfig:"SERVER_PORT" default:"8080"`
-	ReadTimeout   time.Duration `envconfig:"SERVER_READ_TIMEOUT" default:"10s"`
-	WriteTimeout  time.Duration `envconfig:"SERVER_WRITE_TIMEOUT" default:"30s"`
-	IdleTimeout   time.Duration `envconfig:"SERVER_IDLE_TIMEOUT" default:"120s"`
-	CORSOrigins   []string      `envconfig:"CORS_ORIGINS" required:"true" default:"*"`
-	PublicBaseURL string        `envconfig:"API_PUBLIC_URL"` // e.g. https://api.example.com — logs / Swagger link (no trailing slash)
+	Host               string        `envconfig:"SERVER_HOST" default:"0.0.0.0"`
+	Port               int           `envconfig:"SERVER_PORT" default:"8080"`
+	ReadTimeout        time.Duration `envconfig:"SERVER_READ_TIMEOUT" default:"10s"`
+	WriteTimeout       time.Duration `envconfig:"SERVER_WRITE_TIMEOUT" default:"30s"`
+	IdleTimeout        time.Duration `envconfig:"SERVER_IDLE_TIMEOUT" default:"120s"`
+	CORSOrigins        []string      `envconfig:"CORS_ORIGINS" required:"true" default:"*"`
+	PublicBaseURL      string        `envconfig:"API_PUBLIC_URL"` // e.g. https://api.example.com — logs / Swagger link (no trailing slash)
+	TrustedProxySecret string        `envconfig:"TRUSTED_PROXY_SECRET"`
 }
 
 // EmailConfig selects the outbound email provider and shared defaults.

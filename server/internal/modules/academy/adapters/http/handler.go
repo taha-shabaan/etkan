@@ -3,6 +3,7 @@ package http
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
@@ -51,10 +52,11 @@ type UseCases interface {
 
 // Handler exposes Academy registration, subdomain resolution, RBAC, and roster isolation endpoints.
 type Handler struct {
-	svc            UseCases
-	baseDomain     string
-	authMiddleware []gin.HandlerFunc
-	requireAuthMW  gin.HandlerFunc
+	svc                UseCases
+	baseDomain         string
+	trustedProxySecret string
+	authMiddleware     []gin.HandlerFunc
+	requireAuthMW      gin.HandlerFunc
 }
 
 func NewHandler(svc UseCases, baseDomain string, authMiddleware ...gin.HandlerFunc) *Handler {
@@ -63,6 +65,12 @@ func NewHandler(svc UseCases, baseDomain string, authMiddleware ...gin.HandlerFu
 		baseDomain:     baseDomain,
 		authMiddleware: authMiddleware,
 	}
+}
+
+// SetTrustedProxySecret allows a verified same-origin BFF proxy (e.g. Next.js on Vercel)
+// to forward the resolved tenant via X-Academy-Slug when PaaS edge routing restricts Host overrides.
+func (h *Handler) SetTrustedProxySecret(secret string) {
+	h.trustedProxySecret = strings.TrimSpace(secret)
 }
 
 // SetRequireAuth configures the authentication middleware used by fine-grained roster routes.
@@ -177,16 +185,27 @@ func (h *Handler) currentAcademy(c *gin.Context) {
 	})
 }
 
-// ResolveSubdomain enforces ADR-0003 subdomain tenancy (`{slug}.etkan.com` / `{slug}.localhost`).
+// ResolveSubdomain enforces ADR-0003 subdomain tenancy (`{slug}.etkan.com` / `{slug}.localhost`)
+// and accepts X-Academy-Slug when authenticated by X-Proxy-Secret from a trusted BFF proxy.
 func (h *Handler) ResolveSubdomain() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		slug, ok := ExtractSubdomain(c.Request.Host, h.baseDomain)
+		headerSlug := strings.ToLower(strings.TrimSpace(c.GetHeader(HeaderAcademySlug)))
+		if !ok && h.trustedProxySecret != "" && headerSlug != "" {
+			providedSecret := c.GetHeader("X-Proxy-Secret")
+			if subtle.ConstantTimeCompare([]byte(providedSecret), []byte(h.trustedProxySecret)) == 1 {
+				if validSlug, err := domain.NewSlug(headerSlug); err == nil {
+					slug = validSlug.String()
+					ok = true
+				}
+			}
+		}
 		if !ok {
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "academy subdomain not found"})
 			return
 		}
 
-		if headerSlug := strings.ToLower(strings.TrimSpace(c.GetHeader(HeaderAcademySlug))); headerSlug != "" && headerSlug != slug {
+		if headerSlug != "" && headerSlug != slug {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "academy tenant mismatch"})
 			return
 		}

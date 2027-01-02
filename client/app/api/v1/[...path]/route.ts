@@ -15,20 +15,25 @@ function getBackendBaseUrl(): URL {
   return new URL(raw);
 }
 
-function isLocalHost(host: string | null): boolean {
-  if (!host) return true;
-  const hostname = host.split(":")[0].toLowerCase();
-  return (
-    hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname.endsWith(".localhost")
-  );
+function shouldKeepCookieDomain(rawCookie: string, reqHost: string | null, baseDomain: string): boolean {
+  if (!reqHost) return false;
+  const host = reqHost.split(":")[0].toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost")) {
+    return false;
+  }
+  const domainPart = rawCookie
+    .split(";")
+    .map((p) => p.trim())
+    .find((p) => /^domain=/i.test(p));
+  if (!domainPart) return true;
+  const domainVal = domainPart.slice("domain=".length).replace(/^\./, "").toLowerCase();
+  return host === domainVal || host.endsWith("." + domainVal) || host.endsWith("." + baseDomain);
 }
 
-function rewriteSetCookie(raw: string, isHttps: boolean, stripDomain: boolean): string {
+function rewriteSetCookie(raw: string, isHttps: boolean, keepDomain: boolean): string {
   let parts = raw.split(";").map((p) => p.trim());
-  if (stripDomain) {
-    // Bind cookies strictly to the current local browser origin.
+  if (!keepDomain) {
+    // Bind cookies strictly to the current browser origin (e.g. localhost or *.vercel.app).
     parts = parts.filter((p) => !/^domain=/i.test(p));
   }
   if (!isHttps) {
@@ -68,10 +73,22 @@ async function proxyRequest(
   outgoingHeaders["x-forwarded-proto"] = isHttps ? "https" : "http";
 
   if (activeSlug) {
-    outgoingHeaders["host"] = `${activeSlug}.${baseDomain}`;
     outgoingHeaders["x-academy-slug"] = activeSlug;
+  }
+
+  const backendIsLocal =
+    backend.hostname === "localhost" || backend.hostname === "127.0.0.1";
+  if (backendIsLocal) {
+    outgoingHeaders["host"] = activeSlug ? `${activeSlug}.${baseDomain}` : baseDomain;
   } else {
-    outgoingHeaders["host"] = baseDomain;
+    // Remote PaaS backends (Render, Koyeb, Cloud Run) require their own Host header for TLS/routing;
+    // pass tenant via X-Academy-Slug authenticated with X-Proxy-Secret.
+    outgoingHeaders["host"] = backend.host;
+  }
+
+  const proxySecret = process.env.PROXY_SHARED_SECRET?.trim();
+  if (proxySecret) {
+    outgoingHeaders["x-proxy-secret"] = proxySecret;
   }
 
   const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
@@ -105,9 +122,10 @@ async function proxyRequest(
 
           const setCookies = res.headers["set-cookie"];
           if (Array.isArray(setCookies)) {
-            const stripDomain = isLocalHost(req.headers.get("host"));
+            const reqHost = req.headers.get("host");
             for (const ck of setCookies) {
-              headers.append("set-cookie", rewriteSetCookie(ck, isHttps, stripDomain));
+              const keepDomain = shouldKeepCookieDomain(ck, reqHost, baseDomain);
+              headers.append("set-cookie", rewriteSetCookie(ck, isHttps, keepDomain));
             }
           }
 

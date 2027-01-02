@@ -64,6 +64,7 @@ func (l *lazyIAMReader) LoadUserAuth(ctx context.Context, tenantID, userID uuid.
 type Options struct {
 	BaseDomain           string
 	CookieDomain         string
+	TrustedProxySecret   string
 	CORSOrigins          []string
 	JWTSecret            string
 	OAuthCallbackBaseURL string
@@ -185,6 +186,7 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 	if ports.DB != nil {
 		academyMod.ConfigureRoster(academypg.NewRosterRepository(ports.DB), requireAuthMW)
 	}
+	academyMod.SetTrustedProxySecret(opts.TrustedProxySecret)
 
 	var (
 		identityMod *identity.Module
@@ -251,6 +253,8 @@ func New(opts Options, ports ExternalPorts) (*Application, error) {
 			lazyIAM,
 			storageClient,
 			ports.Redis,
+			tokenMgr,
+			baseDomain,
 			opts.ChatChannelPrefix,
 			corsOrigins,
 			logger,

@@ -776,6 +776,12 @@ export const api = {
     );
   },
 
+  getChatWSTicket: (slug?: string | null) =>
+    apiFetch<{ ticket: string; expires_in: number }>(
+      "/academy/communication/ws-ticket",
+      { academySlug: slug }
+    ),
+
   createDirectConversation: (recipientUserId: string, slug?: string | null) =>
     apiFetch<ConversationView>("/academy/communication/conversations/direct", {
       method: "POST",
