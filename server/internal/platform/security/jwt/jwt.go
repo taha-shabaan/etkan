@@ -15,6 +15,8 @@ const (
 	tokenUseAccess          = "access"
 	tokenUseRefresh         = "refresh"
 	tokenUseTenantSelection = "tenant_selection"
+	tokenUseWS              = "ws"
+	wsTokenTTL              = 60 * time.Second
 )
 
 // AccessClaims are embedded in access tokens.
@@ -212,5 +214,55 @@ func (m *Manager) VerifyTenantSelectionToken(tokenStr string) (*security.TenantS
 	return &security.TenantSelectionClaims{
 		UserID:       userID,
 		TokenVersion: claims.TokenVersion,
+	}, nil
+}
+
+// IssueWSToken creates a short-lived (60s) JWT strictly scoped to WebSocket upgrades.
+func (m *Manager) IssueWSToken(p security.AccessTokenParams) (string, error) {
+	now := time.Now()
+	claims := AccessClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   p.UserID.String(),
+			ExpiresAt: jwt.NewNumericDate(now.Add(wsTokenTTL)),
+			IssuedAt:  jwt.NewNumericDate(now),
+		},
+		TenantID:      p.TenantID,
+		Type:          p.UserType,
+		Roles:         p.Roles,
+		TokenUse:      tokenUseWS,
+		EmailVerified: p.EmailVerified,
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(m.secret)
+}
+
+// VerifyWSToken parses and validates a WebSocket upgrade ticket.
+func (m *Manager) VerifyWSToken(tokenStr string) (*security.AccessClaims, error) {
+	token, err := jwt.ParseWithClaims(tokenStr, &AccessClaims{}, func(_ *jwt.Token) (any, error) {
+		return m.secret, nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	if err != nil {
+		return nil, fmt.Errorf("invalid ws ticket: %w", err)
+	}
+
+	claims, ok := token.Claims.(*AccessClaims)
+	if !ok {
+		return nil, fmt.Errorf("unexpected claims type")
+	}
+	if claims.TokenUse != tokenUseWS {
+		return nil, fmt.Errorf("token is not a ws ticket")
+	}
+
+	userID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return nil, fmt.Errorf("invalid user ID in ws ticket: %w", err)
+	}
+
+	return &security.AccessClaims{
+		UserID:        userID,
+		TenantID:      claims.TenantID,
+		UserType:      claims.Type,
+		Roles:         claims.Roles,
+		EmailVerified: claims.EmailVerified,
 	}, nil
 }

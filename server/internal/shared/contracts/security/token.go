@@ -68,4 +68,10 @@ type TokenManager interface {
 
 	// VerifyTenantSelectionToken validates a tenant-selection JWT.
 	VerifyTenantSelectionToken(tokenStr string) (*TenantSelectionClaims, error)
+
+	// IssueWSToken creates a short-lived single-purpose JWT for direct WebSocket upgrades.
+	IssueWSToken(p AccessTokenParams) (string, error)
+
+	// VerifyWSToken parses and validates a WebSocket upgrade ticket.
+	VerifyWSToken(tokenStr string) (*AccessClaims, error)
 }

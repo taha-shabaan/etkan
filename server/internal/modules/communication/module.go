@@ -12,6 +12,7 @@ import (
 	identitycontracts "github.com/etkan/server/internal/modules/identity/contracts"
 	"github.com/etkan/server/internal/shared/contracts/clock"
 	"github.com/etkan/server/internal/shared/contracts/iamreader"
+	"github.com/etkan/server/internal/shared/contracts/security"
 	"github.com/etkan/server/internal/shared/contracts/storage"
 	"github.com/etkan/server/internal/shared/contracts/unitofwork"
 	"github.com/gin-gonic/gin"
@@ -47,6 +48,8 @@ func NewModule(
 	iamReader iamreader.Reader,
 	storageClient storage.Client,
 	redisClient *redis.Client,
+	tokenMgr security.TokenManager,
+	baseDomain string,
 	channelPrefix string,
 	allowedOrigins []string,
 	logger *slog.Logger,
@@ -68,7 +71,7 @@ func NewModule(
 	return &Module{
 		service: svc,
 		hub:     hub,
-		handler: commhttp.NewHandler(svc, hub, allowedOrigins, subdomainMW, requireAuthMW),
+		handler: commhttp.NewHandler(svc, hub, academyFacade, iamReader, tokenMgr, baseDomain, allowedOrigins, subdomainMW, requireAuthMW),
 	}
 }
 

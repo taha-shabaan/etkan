@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,9 +17,13 @@ import (
 	"github.com/etkan/server/internal/infrastructure/meeting/googlemeet"
 	meetingnoop "github.com/etkan/server/internal/infrastructure/meeting/noop"
 	"github.com/etkan/server/internal/infrastructure/meeting/zoom"
+	storagefactory "github.com/etkan/server/internal/infrastructure/storage"
 	"github.com/etkan/server/internal/platform/app/config"
 	"github.com/etkan/server/internal/platform/database"
 	"github.com/etkan/server/internal/shared/contracts/meeting"
+	"github.com/etkan/server/migrations"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -42,12 +47,22 @@ func run() error {
 
 	var dbPool *database.Pool
 	if strings.TrimSpace(cfg.Database.URL) != "" {
+		if cfg.App.AutoMigrate {
+			if err := runEmbeddedMigrations(runCtx, cfg.Database.URL, logger); err != nil {
+				return fmt.Errorf("auto-migrate: %w", err)
+			}
+		}
 		pool, err := database.NewPool(runCtx, &cfg.Database, false)
 		if err != nil {
 			return fmt.Errorf("connect database: %w", err)
 		}
 		defer pool.Close()
 		dbPool = pool
+	}
+
+	storageClient, err := storagefactory.NewClient(&cfg.Storage, logger)
+	if err != nil {
+		return fmt.Errorf("init object storage: %w", err)
 	}
 
 	var redisClient *redis.Client
@@ -87,6 +102,7 @@ func run() error {
 		etkanapp.Options{
 			BaseDomain:           cfg.App.BaseDomain,
 			CookieDomain:         cfg.Auth.CookieDomain,
+			TrustedProxySecret:   cfg.Server.TrustedProxySecret,
 			CORSOrigins:          cfg.Server.CORSOrigins,
 			JWTSecret:            cfg.JWT.Secret,
 			OAuthCallbackBaseURL: callbackBase,
@@ -98,6 +114,7 @@ func run() error {
 			Logger:           logger,
 			DB:               dbPool,
 			Redis:            redisClient,
+			Storage:          storageClient,
 			MeetingProviders: meetingProviders,
 		},
 	)
@@ -167,4 +184,26 @@ func initLogger(levelStr string) *slog.Logger {
 		level = slog.LevelError
 	}
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+}
+
+func runEmbeddedMigrations(ctx context.Context, databaseURL string, logger *slog.Logger) error {
+	migCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := db.PingContext(migCtx); err != nil {
+		return err
+	}
+	goose.SetBaseFS(migrations.FS)
+	defer goose.SetBaseFS(nil)
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
+	logger.Info("running embedded database migrations")
+	return goose.UpContext(migCtx, db, ".")
 }
