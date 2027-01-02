@@ -39,12 +39,13 @@ type ClassGroupSnapshot struct {
 }
 
 type AcademyView struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Slug          string `json:"slug"`
-	Subdomain     string `json:"subdomain"`
-	Plan          string `json:"plan"`
-	Status        string `json:"status"`
-	DefaultLocale string `json:"default_locale"`
-	Direction     string `json:"direction"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Slug                  string `json:"slug"`
+	Subdomain             string `json:"subdomain"`
+	Plan                  string `json:"plan"`
+	Status                string `json:"status"`
+	DefaultLocale         string `json:"default_locale"`
+	Direction             string `json:"direction"`
+	AllowSelfRegistration bool   `json:"allow_self_registration"`
 }

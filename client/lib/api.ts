@@ -9,6 +9,7 @@ export interface AcademyView {
   status: string;
   default_locale: "ar" | "en";
   direction: "rtl" | "ltr";
+  allow_self_registration?: boolean;
 }
 
 export interface UserView {
@@ -60,7 +61,19 @@ export interface InvitationResult {
   code: string;
   join_url: string;
   role_code: string;
+  max_uses?: number;
   expires_at: string;
+}
+
+export interface InvitationView {
+  id: string;
+  role_code: string;
+  invited_email?: string;
+  max_uses: number;
+  used_count: number;
+  expires_at: string;
+  revoked_at?: string;
+  created_at: string;
 }
 
 export interface TeacherView {
@@ -449,6 +462,50 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+
+  updateRegistrationSettings: (allowSelfRegistration: boolean, slug?: string | null) =>
+    apiFetch<AcademyView>("/academy/settings/registration", {
+      method: "PATCH",
+      body: JSON.stringify({ allow_self_registration: allowSelfRegistration }),
+      academySlug: slug,
+    }),
+
+  selfRegister: (
+    input: {
+      role_code: "student" | "guardian";
+      email: string;
+      password: string;
+      first_name: string;
+      last_name: string;
+    },
+    slug?: string | null
+  ) =>
+    apiFetch<{ access_token: string; user: UserView }>("/academy/identity/register", {
+      method: "POST",
+      body: JSON.stringify(input),
+      academySlug: slug,
+    }),
+
+  listInvitations: (slug?: string | null) =>
+    apiFetch<{ invitations: InvitationView[] }>("/academy/identity/invitations", {
+      academySlug: slug,
+    }),
+
+  revokeInvitation: (invitationId: string, slug?: string | null) =>
+    apiFetch<{ status: string }>(
+      `/academy/identity/invitations/${encodeURIComponent(invitationId)}/revoke`,
+      { method: "POST", academySlug: slug }
+    ),
+
+  enrollStudentInClassGroup: (groupId: string, studentId: string, slug?: string | null) =>
+    apiFetch<{ status: string }>(
+      `/academy/class-groups/${encodeURIComponent(groupId)}/students`,
+      {
+        method: "POST",
+        body: JSON.stringify({ student_id: studentId }),
+        academySlug: slug,
+      }
+    ),
 
   getMe: (slug?: string | null) =>
     apiFetch<MeResponse>("/academy/identity/me", { academySlug: slug }),

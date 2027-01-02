@@ -11,6 +11,8 @@ export const queryKeys = {
   students: (slug: string | null) => ["roster", "students", slug ?? "default"] as const,
   guardianChildren: (slug: string | null) =>
     ["identity", "guardian", "children", slug ?? "default"] as const,
+  invitations: (slug: string | null) =>
+    ["identity", "invitations", slug ?? "default"] as const,
   sessions: (slug: string | null) => ["teaching", "sessions", slug ?? "default"] as const,
   sessionDetail: (slug: string | null, sessionId: string) =>
     ["teaching", "session", slug ?? "default", sessionId] as const,

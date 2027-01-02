@@ -12,6 +12,18 @@ UPDATE identity_invitations
 SET used_count = used_count + 1
 WHERE org_id = $1 AND id = $2 AND used_count < max_uses AND revoked_at IS NULL;
 
+-- name: ListInvitations :many
+SELECT id, org_id, code_hash, role_code, invited_email, max_uses, used_count, expires_at, revoked_at, created_by, created_at
+FROM identity_invitations
+WHERE org_id = $1
+ORDER BY created_at DESC
+LIMIT 50;
+
+-- name: RevokeInvitation :execrows
+UPDATE identity_invitations
+SET revoked_at = $3
+WHERE org_id = $1 AND id = $2 AND revoked_at IS NULL;
+
 -- name: GetUserByID :one
 SELECT id, email, password_hash, first_name, last_name, status, is_child, child_org_id, username, pin_hash, primary_guardian_id, created_at, updated_at
 FROM users

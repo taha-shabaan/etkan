@@ -202,7 +202,139 @@ type InvitationResult struct {
 	Code      string    `json:"code"`
 	JoinURL   string    `json:"join_url"`
 	RoleCode  string    `json:"role_code"`
+	MaxUses   int       `json:"max_uses"`
 	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type InvitationView struct {
+	ID           string     `json:"id"`
+	RoleCode     string     `json:"role_code"`
+	InvitedEmail *string    `json:"invited_email,omitempty"`
+	MaxUses      int        `json:"max_uses"`
+	UsedCount    int        `json:"used_count"`
+	ExpiresAt    time.Time  `json:"expires_at"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+func (s *Service) ListInvitations(ctx context.Context, academyID uuid.UUID) ([]InvitationView, error) {
+	var out []InvitationView
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		items, err := s.repo.ListInvitations(txCtx, academyID)
+		if err != nil {
+			return err
+		}
+		out = make([]InvitationView, 0, len(items))
+		for _, inv := range items {
+			out = append(out, InvitationView{
+				ID:           inv.ID.String(),
+				RoleCode:     inv.RoleCode,
+				InvitedEmail: inv.InvitedEmail,
+				MaxUses:      inv.MaxUses,
+				UsedCount:    inv.UsedCount,
+				ExpiresAt:    inv.ExpiresAt,
+				RevokedAt:    inv.RevokedAt,
+				CreatedAt:    inv.CreatedAt,
+			})
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Service) RevokeInvitation(ctx context.Context, academyID, invitationID uuid.UUID) error {
+	return s.withinTx(ctx, func(txCtx context.Context) error {
+		return s.repo.RevokeInvitation(txCtx, academyID, invitationID, s.clock.Now())
+	})
+}
+
+type SelfRegisterInput struct {
+	AcademyID             uuid.UUID
+	AllowSelfRegistration bool
+	RoleCode              string
+	Email                 string
+	Password              string
+	FirstName             string
+	LastName              string
+}
+
+// SelfRegister lets an Adult Student or Guardian self-register on an Academy subdomain
+// when the Academy has allow_self_registration enabled.
+func (s *Service) SelfRegister(ctx context.Context, input SelfRegisterInput) (AuthResult, error) {
+	if !input.AllowSelfRegistration {
+		return AuthResult{}, domain.ErrSelfRegistrationDisabled
+	}
+	roleCode := strings.ToLower(strings.TrimSpace(input.RoleCode))
+	if roleCode != "student" && roleCode != "guardian" {
+		return AuthResult{}, domain.ErrInvalidSelfRegistrationRole
+	}
+	email, err := domain.NormalizeEmail(input.Email)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	firstName := strings.TrimSpace(input.FirstName)
+	lastName := strings.TrimSpace(input.LastName)
+	if firstName == "" || lastName == "" {
+		return AuthResult{}, domain.ErrInvalidName
+	}
+	if len(strings.TrimSpace(input.Password)) < 8 {
+		return AuthResult{}, domain.ErrWeakPassword
+	}
+
+	now := s.clock.Now().UTC()
+	var registeredUser *domain.User
+
+	if err := s.withinTx(ctx, func(txCtx context.Context) error {
+		existing, err := s.repo.GetUserByEmail(txCtx, email)
+		if err != nil {
+			if !errors.Is(err, domain.ErrUserNotFound) {
+				return err
+			}
+			pwHash, err := s.passwordHash.Hash(input.Password)
+			if err != nil {
+				return err
+			}
+			newUser := &domain.User{
+				ID:           uuid.Must(uuid.NewV7()),
+				Email:        &email,
+				PasswordHash: &pwHash,
+				FirstName:    firstName,
+				LastName:     lastName,
+				Status:       domain.UserStatusActive,
+				IsChild:      false,
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			}
+			if err := s.repo.CreateAdultUser(txCtx, newUser); err != nil {
+				return err
+			}
+			registeredUser = newUser
+		} else {
+			if !existing.IsActive() {
+				return domain.ErrAccountDisabled
+			}
+			if existing.PasswordHash == nil || s.passwordHash.Verify(input.Password, *existing.PasswordHash) != nil {
+				return domain.ErrInvalidCredentials
+			}
+			registeredUser = existing
+		}
+
+		if err := s.repo.EnsureMembership(txCtx, input.AcademyID, registeredUser.ID); err != nil {
+			return err
+		}
+		if s.roleAssigner != nil {
+			if err := s.roleAssigner.AssignRoleByCode(txCtx, input.AcademyID, registeredUser.ID, roleCode); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return AuthResult{}, err
+	}
+
+	return s.issueSessionTokens(ctx, input.AcademyID, registeredUser, domain.UserTypeTenantUser, []string{roleCode})
 }
 
 func (s *Service) CreateInvitation(ctx context.Context, input CreateInvitationInput) (InvitationResult, error) {
@@ -239,6 +371,7 @@ func (s *Service) CreateInvitation(ctx context.Context, input CreateInvitationIn
 		Code:      rawCode,
 		JoinURL:   fmt.Sprintf("https://%s/join/%s", input.AcademyHost, rawCode),
 		RoleCode:  inv.RoleCode,
+		MaxUses:   inv.MaxUses,
 		ExpiresAt: inv.ExpiresAt,
 	}, nil
 }

@@ -330,7 +330,14 @@ export function AcademyWorkspace() {
               />
             )}
 
-            {section === "students" && <StudentsPanel slug={session.slug} />}
+            {section === "students" && (
+              <StudentsPanel
+                slug={session.slug}
+                canInviteStudents={canInviteStudents || canManageRoles}
+                canManageGroups={canManageGroups}
+                allowSelfRegistration={session.me?.academy.allow_self_registration ?? true}
+              />
+            )}
 
             {section === "teachers" && (
               <TeachersPanel

@@ -79,6 +79,46 @@ func (r *Repository) IncrementInvitationUse(ctx context.Context, academyID, invi
 	return nil
 }
 
+func (r *Repository) ListInvitations(ctx context.Context, academyID uuid.UUID) ([]*domain.Invitation, error) {
+	rows, err := r.q.ListInvitations(ctx, academyID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*domain.Invitation, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, &domain.Invitation{
+			ID:           row.ID,
+			AcademyID:    row.OrgID,
+			CodeHash:     row.CodeHash,
+			RoleCode:     row.RoleCode,
+			InvitedEmail: row.InvitedEmail,
+			MaxUses:      int(row.MaxUses),
+			UsedCount:    int(row.UsedCount),
+			ExpiresAt:    row.ExpiresAt.UTC(),
+			RevokedAt:    row.RevokedAt,
+			CreatedBy:    row.CreatedBy,
+			CreatedAt:    row.CreatedAt.UTC(),
+		})
+	}
+	return out, nil
+}
+
+func (r *Repository) RevokeInvitation(ctx context.Context, academyID, invitationID uuid.UUID, now time.Time) error {
+	ts := now.UTC()
+	rows, err := r.q.RevokeInvitation(ctx, sqlcgen.RevokeInvitationParams{
+		OrgID:     academyID,
+		ID:        invitationID,
+		RevokedAt: &ts,
+	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return domain.ErrInvitationNotFound
+	}
+	return nil
+}
+
 func (r *Repository) GetUserByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	row, err := r.q.GetUserByID(ctx, id)
 	if err != nil {

@@ -529,6 +529,46 @@ func (q *Queries) ListGuardianChildren(ctx context.Context, arg ListGuardianChil
 	return items, nil
 }
 
+const listInvitations = `-- name: ListInvitations :many
+SELECT id, org_id, code_hash, role_code, invited_email, max_uses, used_count, expires_at, revoked_at, created_by, created_at
+FROM identity_invitations
+WHERE org_id = $1
+ORDER BY created_at DESC
+LIMIT 50
+`
+
+func (q *Queries) ListInvitations(ctx context.Context, orgID uuid.UUID) ([]IdentityInvitation, error) {
+	rows, err := q.db.Query(ctx, listInvitations, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IdentityInvitation{}
+	for rows.Next() {
+		var i IdentityInvitation
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.CodeHash,
+			&i.RoleCode,
+			&i.InvitedEmail,
+			&i.MaxUses,
+			&i.UsedCount,
+			&i.ExpiresAt,
+			&i.RevokedAt,
+			&i.CreatedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeAuthSessionByRefreshHash = `-- name: RevokeAuthSessionByRefreshHash :execrows
 UPDATE auth_sessions
 SET revoked_at = $3,
@@ -544,6 +584,26 @@ type RevokeAuthSessionByRefreshHashParams struct {
 
 func (q *Queries) RevokeAuthSessionByRefreshHash(ctx context.Context, arg RevokeAuthSessionByRefreshHashParams) (int64, error) {
 	result, err := q.db.Exec(ctx, revokeAuthSessionByRefreshHash, arg.OrgID, arg.RefreshHash, arg.RevokedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeInvitation = `-- name: RevokeInvitation :execrows
+UPDATE identity_invitations
+SET revoked_at = $3
+WHERE org_id = $1 AND id = $2 AND revoked_at IS NULL
+`
+
+type RevokeInvitationParams struct {
+	OrgID     uuid.UUID
+	ID        uuid.UUID
+	RevokedAt *time.Time
+}
+
+func (q *Queries) RevokeInvitation(ctx context.Context, arg RevokeInvitationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeInvitation, arg.OrgID, arg.ID, arg.RevokedAt)
 	if err != nil {
 		return 0, err
 	}

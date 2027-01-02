@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/etkan/server/internal/modules/academy/app"
 	"github.com/etkan/server/internal/modules/academy/contracts"
 	"github.com/etkan/server/internal/modules/academy/domain"
+	"github.com/etkan/server/internal/shared/contracts/auth"
 	"github.com/etkan/server/internal/shared/kernel/locale"
 	"github.com/etkan/server/internal/shared/kernel/tenant"
 	"github.com/gin-gonic/gin"
@@ -26,6 +28,7 @@ const (
 type UseCases interface {
 	RegisterAcademy(ctx context.Context, input app.RegisterAcademyInput) (contracts.AcademyView, error)
 	ResolveSlug(ctx context.Context, slug string) (contracts.AcademyView, error)
+	UpdateSelfRegistration(ctx context.Context, academyID uuid.UUID, allowed bool) (contracts.AcademyView, error)
 	PermissionCatalog() []domain.PermissionDef
 	ListRoles(ctx context.Context, academyID uuid.UUID) ([]app.RoleView, error)
 	CreateCustomRole(ctx context.Context, academyID uuid.UUID, input app.CreateRoleInput) (app.RoleView, error)
@@ -75,8 +78,52 @@ func (h *Handler) Mount(v1 *gin.RouterGroup) {
 	scoped.Use(h.ResolveSubdomain())
 	scoped.GET("/current", h.currentAcademy)
 
+	if h.requireAuthMW != nil {
+		settings := scoped.Group("/settings")
+		settings.Use(h.requireAuthMW)
+		settings.PATCH("/registration", h.updateRegistrationSettings)
+	}
+
 	h.mountRBAC(scoped)
 	h.mountRoster(scoped)
+}
+
+type updateRegistrationSettingsRequest struct {
+	AllowSelfRegistration bool `json:"allow_self_registration"`
+}
+
+func (h *Handler) updateRegistrationSettings(c *gin.Context) {
+	val, exists := c.Get(ContextAcademyKey)
+	if !exists {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	view := val.(contracts.AcademyView)
+	academyID, err := uuid.Parse(view.ID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "academy not found"})
+		return
+	}
+	ac, ok := auth.Get(c.Request.Context())
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+	if !slices.Contains(ac.GetRoles(), "owner") && !ac.HasPermission("roles.manage") && !ac.HasPermission("students.invite") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "permission denied"})
+		return
+	}
+	var req updateRegistrationSettingsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid registration settings payload"})
+		return
+	}
+	updated, err := h.svc.UpdateSelfRegistration(c.Request.Context(), academyID, req.AllowSelfRegistration)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update registration settings"})
+		return
+	}
+	c.JSON(http.StatusOK, updated)
 }
 
 type registerAcademyRequest struct {

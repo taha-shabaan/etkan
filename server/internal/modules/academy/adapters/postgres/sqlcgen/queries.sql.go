@@ -49,20 +49,21 @@ func (q *Queries) CountActiveStudentsInClassGroup(ctx context.Context, arg Count
 }
 
 const createAcademy = `-- name: CreateAcademy :exec
-INSERT INTO organizations (id, name, slug, status, plan, default_locale, grace_ends_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO organizations (id, name, slug, status, plan, default_locale, allow_self_registration, grace_ends_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type CreateAcademyParams struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	Status        string
-	Plan          string
-	DefaultLocale string
-	GraceEndsAt   *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                    uuid.UUID
+	Name                  string
+	Slug                  string
+	Status                string
+	Plan                  string
+	DefaultLocale         string
+	AllowSelfRegistration bool
+	GraceEndsAt           *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 func (q *Queries) CreateAcademy(ctx context.Context, arg CreateAcademyParams) error {
@@ -73,6 +74,7 @@ func (q *Queries) CreateAcademy(ctx context.Context, arg CreateAcademyParams) er
 		arg.Status,
 		arg.Plan,
 		arg.DefaultLocale,
+		arg.AllowSelfRegistration,
 		arg.GraceEndsAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -148,21 +150,22 @@ func (q *Queries) DisableAcademyMembership(ctx context.Context, arg DisableAcade
 }
 
 const getAcademyByID = `-- name: GetAcademyByID :one
-SELECT id, name, slug, status, plan, default_locale, grace_ends_at, created_at, updated_at
+SELECT id, name, slug, status, plan, default_locale, allow_self_registration, grace_ends_at, created_at, updated_at
 FROM organizations
 WHERE id = $1
 `
 
 type GetAcademyByIDRow struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	Status        string
-	Plan          string
-	DefaultLocale string
-	GraceEndsAt   *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                    uuid.UUID
+	Name                  string
+	Slug                  string
+	Status                string
+	Plan                  string
+	DefaultLocale         string
+	AllowSelfRegistration bool
+	GraceEndsAt           *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 func (q *Queries) GetAcademyByID(ctx context.Context, id uuid.UUID) (GetAcademyByIDRow, error) {
@@ -175,6 +178,7 @@ func (q *Queries) GetAcademyByID(ctx context.Context, id uuid.UUID) (GetAcademyB
 		&i.Status,
 		&i.Plan,
 		&i.DefaultLocale,
+		&i.AllowSelfRegistration,
 		&i.GraceEndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -183,21 +187,22 @@ func (q *Queries) GetAcademyByID(ctx context.Context, id uuid.UUID) (GetAcademyB
 }
 
 const getAcademyBySlug = `-- name: GetAcademyBySlug :one
-SELECT id, name, slug, status, plan, default_locale, grace_ends_at, created_at, updated_at
+SELECT id, name, slug, status, plan, default_locale, allow_self_registration, grace_ends_at, created_at, updated_at
 FROM organizations
 WHERE slug = $1
 `
 
 type GetAcademyBySlugRow struct {
-	ID            uuid.UUID
-	Name          string
-	Slug          string
-	Status        string
-	Plan          string
-	DefaultLocale string
-	GraceEndsAt   *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                    uuid.UUID
+	Name                  string
+	Slug                  string
+	Status                string
+	Plan                  string
+	DefaultLocale         string
+	AllowSelfRegistration bool
+	GraceEndsAt           *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 func (q *Queries) GetAcademyBySlug(ctx context.Context, slug string) (GetAcademyBySlugRow, error) {
@@ -210,6 +215,7 @@ func (q *Queries) GetAcademyBySlug(ctx context.Context, slug string) (GetAcademy
 		&i.Status,
 		&i.Plan,
 		&i.DefaultLocale,
+		&i.AllowSelfRegistration,
 		&i.GraceEndsAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1252,19 +1258,21 @@ SET name = $2,
     status = $3,
     plan = $4,
     default_locale = $5,
-    grace_ends_at = $6,
-    updated_at = $7
+    allow_self_registration = $6,
+    grace_ends_at = $7,
+    updated_at = $8
 WHERE id = $1
 `
 
 type SaveAcademyParams struct {
-	ID            uuid.UUID
-	Name          string
-	Status        string
-	Plan          string
-	DefaultLocale string
-	GraceEndsAt   *time.Time
-	UpdatedAt     time.Time
+	ID                    uuid.UUID
+	Name                  string
+	Status                string
+	Plan                  string
+	DefaultLocale         string
+	AllowSelfRegistration bool
+	GraceEndsAt           *time.Time
+	UpdatedAt             time.Time
 }
 
 func (q *Queries) SaveAcademy(ctx context.Context, arg SaveAcademyParams) (int64, error) {
@@ -1274,6 +1282,7 @@ func (q *Queries) SaveAcademy(ctx context.Context, arg SaveAcademyParams) (int64
 		arg.Status,
 		arg.Plan,
 		arg.DefaultLocale,
+		arg.AllowSelfRegistration,
 		arg.GraceEndsAt,
 		arg.UpdatedAt,
 	)
