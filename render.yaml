@@ -1,0 +1,49 @@
+services:
+  - type: web
+    name: etkan-api
+    runtime: docker
+    plan: free
+    rootDir: server
+    dockerfilePath: ./docker/Dockerfile
+    branch: staging
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: staging
+      - key: APP_BASE_DOMAIN
+        value: etkan.com
+      - key: AUTO_MIGRATE
+        value: "true"
+      - key: LOG_LEVEL
+        value: info
+      - key: JWT_SECRET
+        generateValue: true
+      - key: TRUSTED_PROXY_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false # Set to https://<your-vercel-app>.vercel.app
+      - key: DATABASE_URL
+        sync: false # Supabase PostgreSQL Session Pooler URL (?sslmode=require)
+      - key: REDIS_URL
+        sync: false # Upstash Redis TLS URL (rediss://default:...@...upstash.io:6379)
+      - key: STORAGE_PROVIDER
+        value: s3
+      - key: AWS_S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: AWS_S3_REGION
+        sync: false # Supabase Storage region (e.g. eu-central-1)
+      - key: AWS_S3_ENDPOINT
+        sync: false # https://<project-ref>.supabase.co/storage/v1/s3
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: STORAGE_S3_BUCKET_MEDIA
+        value: etkan-media
+      - key: STORAGE_S3_BUCKET_DOCUMENTS
+        value: etkan-documents
+      - key: STORAGE_S3_BUCKET_IMPORTS
+        value: etkan-imports
+      - key: STORAGE_S3_BUCKET_EXPORTS
+        value: etkan-exports

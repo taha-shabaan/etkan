@@ -1,0 +1,30 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editors
+.DS_Store
+*.swp
+*.swo
+.vscode/
+
+# Go / Server build artifacts
+server/bin/
+server/etkan-api
+server/migrate
+server/coverage.out
+
+# Next.js / Client build & test artifacts
+client/node_modules/
+client/.next/
+client/out/
+client/build/
+client/coverage/
+client/test-results/
+client/playwright-report/
+client/*.tsbuildinfo
+client/next-env.d.ts
+
+# Local non-repo scratch docs
+requirments_etkan.odt
